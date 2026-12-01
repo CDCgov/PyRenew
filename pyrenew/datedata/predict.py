@@ -11,7 +11,7 @@ import numpy as np
 import polars as pl
 from jax.typing import ArrayLike
 
-from pyrenew.data.prepare import (
+from pyrenew.datedata.prepare import (
     ModelData,
     _count_arguments,
     _daily_dates,
@@ -21,7 +21,7 @@ from pyrenew.data.prepare import (
     _Row,
     _row_order,
 )
-from pyrenew.data.types import DateInput, SubpopulationData, _date
+from pyrenew.datedata.types import DateInput, SubpopulationData, _date
 from pyrenew.observation.count_observations import CountObservation
 
 OUTPUT_SCHEMA = {

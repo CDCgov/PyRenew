@@ -10,7 +10,7 @@ import numpyro.distributions as dist
 import polars as pl
 import pytest
 
-from pyrenew.data import ObservationData, SubpopulationData, prepare_model_data
+from pyrenew.datedata import ObservationData, SubpopulationData, prepare_model_data
 from pyrenew.deterministic import DeterministicPMF, DeterministicVariable
 from pyrenew.latent import PopulationInfections, RandomWalk, SubpopulationInfections
 from pyrenew.model import MultiSignalModel, PyrenewBuilder

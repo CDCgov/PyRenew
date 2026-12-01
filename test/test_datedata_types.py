@@ -7,7 +7,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from pyrenew.data import ObservationData, SubpopulationData
+from pyrenew.datedata import ObservationData, SubpopulationData
 
 
 @pytest.mark.parametrize("container", [list, tuple, np.array, jnp.array, pl.Series])

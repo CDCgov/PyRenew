@@ -6,7 +6,7 @@ from pathlib import Path
 
 import polars as pl
 
-from pyrenew.data.types import NumericValue, ObservationData, _date, _label, _value
+from pyrenew.datedata.types import NumericValue, ObservationData, _date, _label, _value
 
 _REQUIRED = {"observation", "date", "value"}
 _COLUMNS = _REQUIRED | {"subpopulation", "sensor"}

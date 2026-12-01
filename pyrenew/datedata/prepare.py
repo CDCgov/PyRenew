@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 import polars as pl
 
-from pyrenew.data.types import (
+from pyrenew.datedata.types import (
     CountArguments,
     DateInput,
     MeasurementArguments,
@@ -26,7 +26,7 @@ from pyrenew.observation.count_observations import CountObservation
 from pyrenew.observation.measurement_observations import MeasurementObservation
 
 if TYPE_CHECKING:
-    from pyrenew.data.predict import PredictionData
+    from pyrenew.datedata.predict import PredictionData
 
 _LABEL_SCHEMA = {
     "observation": pl.String,
@@ -318,7 +318,7 @@ class ModelData:
         PredictionData
             Independent execution arguments, return sites, and labeled targets.
         """
-        from pyrenew.data.predict import _prepare_prediction
+        from pyrenew.datedata.predict import _prepare_prediction
 
         return _prepare_prediction(self, end_date)
 

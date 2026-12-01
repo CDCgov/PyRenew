@@ -13,7 +13,7 @@ import pytest
 from jax.typing import ArrayLike
 
 from pyrenew.ascertainment import IndependentAscertainment
-from pyrenew.data import (
+from pyrenew.datedata import (
     ModelData,
     SubpopulationData,
     prepare_model_data,

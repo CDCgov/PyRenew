@@ -1109,5 +1109,3 @@ That same edge uncertainty is what carries forward when the model is used for fo
 - Learn about count-based observation models in [Observation Processes: Counts](observation_processes_counts.md)
 - Learn about continuous measurement models in [Observation Processes: Measurements](observation_processes_measurements.md)
 - Learn about ascertainment models in [Ascertainment Models for Related Observation Processes](ascertainment.md)
-
-For dated tables and labeled predictive output, see [Dated observations and labeled predictions](dated_observations.md).

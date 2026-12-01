@@ -6,8 +6,8 @@ import numpy as np
 import polars as pl
 import pytest
 
-from pyrenew.data import ObservationData, SubpopulationData, prepare_model_data
-from test.test_data_prepare import make_model
+from pyrenew.datedata import ObservationData, SubpopulationData, prepare_model_data
+from test.test_datedata_prepare import make_model
 
 
 @pytest.mark.parametrize("irregular", [False, True])
@@ -173,7 +173,7 @@ def test_output_errors_empty_and_zero_draws() -> None:
 
 def test_measurement_requests_and_samples() -> None:
     """Forecast established pairs and share one underlying signal across sensors."""
-    from test.test_data_prepare import measurement_model
+    from test.test_datedata_prepare import measurement_model
 
     model = measurement_model()
     data = prepare_model_data(

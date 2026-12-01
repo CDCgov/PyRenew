@@ -1,7 +1,6 @@
 nav:
   - random_variables.md
   - building_multisignal_models.md
-  - dated_observations.md
   - latent_infections.md
   - latent_subpopulation_infections.md
   - latent_mobility_infections.md
