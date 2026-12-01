@@ -794,3 +794,5 @@ To use it for your domain:
 2. Implement `_predicted_obs()` with your signal transformation
 3. Configure appropriate priors for sensor-level effects
 4. Use the indexing system to map observations to their context
+
+For dated tables and labeled predictive output, see [Dated observations and labeled predictions](dated_observations.md).

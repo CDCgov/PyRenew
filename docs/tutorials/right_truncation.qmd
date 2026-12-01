@@ -334,3 +334,5 @@ This makes it straightforward to compare models with and without the adjustment,
 In practice, right-truncation adjustment should be enabled when **fitting** to observed data, so the model correctly attributes low recent counts to incomplete reporting rather than a true decline.
 However, it should be **disabled when forecasting**: future timepoints have not yet occurred, so there is no reporting delay to account for --- applying the adjustment would nonsensically shrink forecasted counts toward zero.
 A typical workflow is to fit with `right_truncation_offset` set to the actual offset, then generate forecasts with `right_truncation_offset=None`.
+
+For dated tables and labeled predictive output, see [Dated observations and labeled predictions](dated_observations.md).

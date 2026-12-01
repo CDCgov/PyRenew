@@ -712,3 +712,5 @@ plot_poisson = (
 )
 plot_poisson
 ```
+
+For dated tables and labeled predictive output, see [Dated observations and labeled predictions](dated_observations.md).

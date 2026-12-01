@@ -146,6 +146,27 @@ class PopulationInfections(BaseLatentInfectionProcess):
         """
         return jnp.array([1.0])
 
+    def _parse_and_validate_fractions(
+        self,
+        subpop_fractions: ArrayLike | None = None,
+    ) -> PopulationStructure:
+        """Validate a single population with fraction one, defaulting to [1.0].
+
+        Returns
+        -------
+        PopulationStructure
+            Validated single-population structure.
+        """
+        pop = super()._parse_and_validate_fractions(subpop_fractions)
+        frac_check = jnp.isclose(pop.fractions[0], 1.0, atol=1e-6)
+        if pop.n_subpops != 1 or (not_jax_tracer(frac_check) and not frac_check):
+            raise ValueError(
+                "PopulationInfections requires exactly one subpopulation "
+                "with fraction [1.0]"
+            )
+
+        return pop
+
     def _validate_and_prepare_I0(
         self,
         I0: ArrayLike,
@@ -259,12 +280,6 @@ class PopulationInfections(BaseLatentInfectionProcess):
         pop = self._parse_and_validate_fractions(
             subpop_fractions=subpop_fractions,
         )
-        frac_check = jnp.isclose(pop.fractions[0], 1.0, atol=1e-6)
-        if pop.n_subpops != 1 or (not_jax_tracer(frac_check) and not frac_check):
-            raise ValueError(
-                "PopulationInfections requires exactly one subpopulation "
-                "with fraction [1.0]"
-            )
 
         n_total_days = self.n_initialization_points + n_days_post_init
 

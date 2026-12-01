@@ -313,6 +313,8 @@ def compute_prop_already_reported(
     support (minus ``right_truncation_offset``), returns the final ``n_timepoints``
     entries of the full-support result.
     """
+    if right_truncation_offset < 0:
+        raise ValueError("right_truncation_offset must be nonnegative")
     cdf = jnp.cumsum(reporting_delay_pmf)
     tail = jnp.flip(cdf[right_truncation_offset:])
     if n_timepoints <= tail.shape[0]:

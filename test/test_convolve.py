@@ -552,3 +552,11 @@ def test_compute_prop_already_reported_short_window_matches_full(
     full = pc.compute_prop_already_reported(pmf, 5, right_truncation_offset)
     short = pc.compute_prop_already_reported(pmf, n_timepoints, right_truncation_offset)
     assert_array_equal(short, full[-n_timepoints:])
+
+
+def test_negative_reporting_offset_rejected() -> None:
+    """Direct reporting calculations reject negative offsets."""
+    from pyrenew.convolve import compute_prop_already_reported
+
+    with pytest.raises(ValueError, match="right_truncation_offset"):
+        compute_prop_already_reported(jnp.array([0.5, 0.5]), 2, -1)

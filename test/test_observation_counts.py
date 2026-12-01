@@ -605,6 +605,26 @@ class TestBaseObservationProcessValidation:
 class TestRightTruncation:
     """Test right-truncation adjustment in count observation processes."""
 
+    def test_negative_offset_rejected_before_sampling(
+        self, simple_delay_pmf: jnp.ndarray
+    ) -> None:
+        """Reject a reporting cutoff before the timeline ends during validation."""
+        process = PopulationCounts(
+            name="test",
+            ascertainment_rate_rv=DeterministicVariable("ihr", 1.0),
+            delay_distribution_rv=DeterministicPMF("delay", simple_delay_pmf),
+            noise=PoissonNoise(),
+            right_truncation_rv=DeterministicPMF("rt_delay", jnp.array([0.5, 0.5])),
+        )
+
+        with pytest.raises(ValueError, match="right_truncation_offset"):
+            process.validate_data(
+                n_total=3,
+                n_subpops=1,
+                obs=jnp.array([100.0, 50.0, jnp.nan]),
+                right_truncation_offset=-1,
+            )
+
     def test_no_truncation_rv_unchanged(self, simple_delay_pmf):
         """Test that right_truncation_rv=None produces unchanged behavior."""
         process = PopulationCounts(
@@ -1973,3 +1993,104 @@ class TestDayOfWeekNanGradientSafety:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.parametrize("count_class", [PopulationCounts, SubpopulationCounts])
+@pytest.mark.parametrize("schedule", ["regular", "irregular"])
+@pytest.mark.parametrize(
+    "aggregation,n_total,offset,n_periods",
+    [
+        ("daily", 3, 0, 3),
+        ("weekly", 3, 6, 0),
+        ("weekly", 10, 6, 0),
+        ("weekly", 20, 6, 2),
+    ],
+)
+def test_count_calendar_and_selection(
+    count_class: type,
+    schedule: str,
+    aggregation: str,
+    n_total: int,
+    offset: int,
+    n_periods: int,
+) -> None:
+    """Calendars, validation, and sampled positions agree on short daily axes."""
+    process = count_class(
+        name="calendar",
+        ascertainment_rate_rv=DeterministicVariable("rate", 1.0),
+        delay_distribution_rv=DeterministicPMF("delay", jnp.array([1.0])),
+        noise=PoissonNoise(),
+        aggregation=aggregation,
+        reporting_schedule=schedule,
+        start_dow=6,
+    )
+    assert process.count_calendar(n_total, 0) == (offset, n_periods)
+    daily = jnp.arange(1.0, n_total + 1)
+    subpop = count_class is SubpopulationCounts
+    infections = jnp.stack([daily, daily * 2], axis=1) if subpop else daily
+    expected = (
+        infections if aggregation == "daily" else jnp.array([70.0, 119.0])[:n_periods]
+    )
+    if subpop and aggregation == "weekly":
+        expected = jnp.stack([expected, expected * 2], axis=1)
+    ends = jnp.array(
+        [0, 2] if aggregation == "daily" else ([12, 19] if n_periods else []), dtype=int
+    )
+    args = {}
+    if schedule == "irregular":
+        args["period_end_times"] = ends
+    if subpop:
+        args["subpop_indices"] = (
+            jnp.array([0, 1], dtype=int)
+            if schedule == "regular"
+            else jnp.ones(ends.shape, dtype=int)
+        )
+    with numpyro.handlers.seed(rng_seed=4), numpyro.handlers.trace() as trace:
+        result = process.sample(infections, first_day_dow=0, **args)
+    assert jnp.array_equal(result.predicted, expected)
+    selected = (
+        expected
+        if schedule == "regular"
+        else (
+            expected[
+                jnp.array([0, 2]) if aggregation == "daily" else jnp.arange(n_periods)
+            ]
+        )
+    )
+    if subpop and schedule == "irregular":
+        selected = selected[:, 1]
+    assert result.observed.shape == selected.shape
+    assert trace["calendar_obs"]["fn"].mean.shape == selected.shape
+    assert jnp.array_equal(trace["calendar_obs"]["fn"].mean, selected)
+    process.validate_data(n_total, 2, obs=result.observed, first_day_dow=0, **args)
+
+
+@pytest.mark.parametrize("count_class", [PopulationCounts, SubpopulationCounts])
+@pytest.mark.parametrize("obs", [None, jnp.array([])])
+def test_negative_reporting_offset_with_no_data(
+    count_class: type, obs: ArrayLike | None
+) -> None:
+    """Reporting metadata is checked even without observed values."""
+    process = count_class(
+        name="reports",
+        ascertainment_rate_rv=DeterministicVariable("rate", 1.0),
+        delay_distribution_rv=DeterministicPMF("delay", jnp.array([1.0])),
+        noise=PoissonNoise(),
+    )
+    with pytest.raises(ValueError, match="reports.*right_truncation_offset"):
+        process.validate_data(3, 1, obs=obs, right_truncation_offset=-1)
+
+
+@pytest.mark.parametrize("weekday", [None, -1, 7])
+def test_count_calendar_requires_weekday(weekday: int | None) -> None:
+    """Even an empty weekly calendar requires a valid first weekday."""
+    process = PopulationCounts(
+        name="weekly",
+        ascertainment_rate_rv=DeterministicVariable("rate", 0.1),
+        delay_distribution_rv=DeterministicPMF("delay", jnp.array([1.0])),
+        noise=PoissonNoise(),
+        aggregation="weekly",
+        start_dow=6,
+    )
+    with pytest.raises(ValueError, match="first_day_dow"):
+        process.count_calendar(0, weekday)
