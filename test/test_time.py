@@ -85,6 +85,19 @@ def test_aggregate_with_dates_variants():
     assert isinstance(first_iso, dt.date)
 
 
+@pytest.mark.parametrize("start_day", range(1, 8))
+def test_aggregate_with_dates_mmwr_first_date_ends_first_week(start_day):
+    """Test the MMWR date is the Saturday ending the first aggregated week."""
+    start = dt.date(2025, 1, start_day)
+    daily = jnp.arange(21)
+    weekly, first_date = ptime.aggregate_with_dates(
+        daily, start, target_freq="mmwr_weekly"
+    )
+    end_t = (first_date - start).days
+    assert first_date.weekday() == 5
+    assert weekly[0] == daily[end_t - 6 : end_t + 1].sum()
+
+
 def test_create_date_time_spine_with_various_inputs():
     """Test create_date_time_spine with various input types."""
     df1 = ptime.create_date_time_spine(dt.datetime(2025, 1, 1), dt.datetime(2025, 1, 3))

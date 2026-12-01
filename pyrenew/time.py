@@ -563,8 +563,8 @@ def aggregate_with_dates(
 
         weekly_data = daily_to_mmwr_epiweekly(daily_data, first_dow)
 
-        # Calculate first Saturday (MMWR week end)
-        days_to_saturday = (5 - start_date.weekday()) % 7
+        # Saturday ending the first complete MMWR week (Sunday to Saturday)
+        days_to_saturday = (6 - first_dow) % 7 + 6
         first_weekly_date = start_date + dt.timedelta(days=days_to_saturday)
 
     elif target_freq == "weekly":
