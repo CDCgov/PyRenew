@@ -1,4 +1,4 @@
-"""Prepare dated prediction requests and attach labels to predictive draws."""
+"""Prepare dated observations for fitting and convert predictive samples into labeled tables."""
 
 from __future__ import annotations
 
