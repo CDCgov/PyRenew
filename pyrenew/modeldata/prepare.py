@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
@@ -20,7 +20,6 @@ from pyrenew.modeldata.types import (
     NumericValue,
     ObservationData,
     SubpopulationData,
-    _date,
 )
 from pyrenew.observation.count_observations import CountObservation
 from pyrenew.observation.measurement_observations import MeasurementObservation
@@ -71,6 +70,7 @@ class _Process:
     n_populations: int
     reporting_offset: int | None
     sensor_labels: tuple[str, ...] = ()
+    sensor_indices: dict[str | None, int] = field(default_factory=dict)
 
 
 def _daily_dates(start: date, end: date) -> tuple[date, ...]:
@@ -84,7 +84,9 @@ def _daily_dates(start: date, end: date) -> tuple[date, ...]:
     return tuple(start + timedelta(days=i) for i in range((end - start).days + 1))
 
 
-def _execution_value(value: NumericValue, *, count: bool) -> None:
+def _execution_value(
+    value: NumericValue, dtype: np.dtype[np.floating], *, count: bool
+) -> None:
     """Check values before conversion to the active JAX floating-point dtype."""
     if value is None:
         return
@@ -92,7 +94,7 @@ def _execution_value(value: NumericValue, *, count: bool) -> None:
         raise ValueError("counts must be nonnegative integers")
     try:
         with np.errstate(over="ignore"):
-            converted = np.asarray(value, dtype=jnp.asarray(0.0).dtype).item()
+            converted = np.asarray(value, dtype=dtype).item()
     except (OverflowError, ValueError) as error:
         raise ValueError(
             "value cannot be represented in the execution dtype"
@@ -106,7 +108,7 @@ def _execution_value(value: NumericValue, *, count: bool) -> None:
 def _population_index(
     label: str | None,
     aggregate: bool,
-    populations: SubpopulationData | None,
+    indices: dict[str, int] | None,
 ) -> int | None:
     """Resolve row population labels according to the observation's coverage.
 
@@ -115,15 +117,15 @@ def _population_index(
     int | None
         Selected model position, or None for whole-population counts.
     """
-    if aggregate or populations is None:
+    if aggregate or indices is None:
         if label is not None:
             raise ValueError("subpopulation label must be null")
         return None if aggregate else 0
-    if label is None and len(populations.names) == 1:
+    if label is None and len(indices) == 1:
         return 0
-    if label is None or label not in populations.names:
+    if label is None or label not in indices:
         raise ValueError(f"unknown or missing subpopulation {label!r}")
-    return populations.index(label)
+    return indices[label]
 
 
 def _row_order(row: _Row) -> tuple[date, int, str]:
@@ -148,6 +150,32 @@ def _period_index(time: int, offset: int, period_days: int) -> int:
     return (time - offset - period_days + 1) // period_days
 
 
+def _calendar_rows(
+    record: _Process, axis_start: date, n_periods: int
+) -> Iterator[_Row]:
+    """Generate empty rows for complete count periods in population order.
+
+    Yields
+    ------
+    _Row
+        One row per reporting period and population, including initialization.
+    """
+    process = record.process
+    assert isinstance(process, CountObservation)
+    populations = (
+        (None,)
+        if process.infection_resolution() == "aggregate"
+        else range(record.n_populations)
+    )
+    for period in range(n_periods):
+        start = axis_start + timedelta(
+            days=record.offset + period * process.aggregation_period
+        )
+        end = start + timedelta(days=process.aggregation_period - 1)
+        for population in populations:
+            yield _Row(start, end, None, population, None, None)
+
+
 def _count_arguments(
     record: _Process,
     n_total: int,
@@ -155,6 +183,7 @@ def _count_arguments(
     rows: tuple[_Row, ...],
     *,
     prediction: bool = False,
+    dtype: np.dtype[np.floating] | None = None,
 ) -> CountArguments:
     """Construct dense or sparse count arguments on the shared daily axis.
 
@@ -173,7 +202,7 @@ def _count_arguments(
         else:
             n_periods = process.count_calendar(n_total, axis_start.weekday())[1]
             shape = (n_periods,) if aggregate else (n_periods, record.n_populations)
-            values = np.full(shape, np.nan, dtype=jnp.asarray(0.0).dtype)
+            values = np.full(shape, np.nan, dtype=dtype)
             for row in rows:
                 index = _period_index(
                     (row.end - axis_start).days,
@@ -234,7 +263,7 @@ def _measurement_arguments(
         ),
         "subpop_indices": jnp.asarray([row.population for row in selected], dtype=int),
         "sensor_indices": jnp.asarray(
-            [record.sensor_labels.index(row.sensor) for row in selected], dtype=int
+            [record.sensor_indices[row.sensor] for row in selected], dtype=int
         ),
         "n_sensors": len(record.sensor_labels),
     }
@@ -269,9 +298,7 @@ def _inspection_row(
         if isinstance(record.process, CountObservation)
         else None,
         "subpopulation_index": row.population,
-        "sensor_index": record.sensor_labels.index(row.sensor)
-        if row.sensor in record.sensor_labels
-        else None,
+        "sensor_index": record.sensor_indices.get(row.sensor),
         "used_in_likelihood": row.source is not None and row.value is not None,
     }
 
@@ -280,7 +307,8 @@ def _observation_rows(
     name: str,
     process: CountObservation | MeasurementObservation,
     data: ObservationData,
-    populations: SubpopulationData | None,
+    population_indices: dict[str, int] | None,
+    dtype: np.dtype[np.floating],
 ) -> tuple[_Row, ...]:
     """Validate observation keys and values and resolve their reporting periods.
 
@@ -290,6 +318,7 @@ def _observation_rows(
         All supplied rows ordered by date, population, and sensor.
     """
     is_count = isinstance(process, CountObservation)
+    aggregate = process.infection_resolution() == "aggregate"
     period_days = (
         process.aggregation_period if isinstance(process, CountObservation) else 1
     )
@@ -299,11 +328,11 @@ def _observation_rows(
         zip(data.dates, data.values, data.subpopulations, data.sensors, strict=True)
     ):
         try:
-            _execution_value(value, count=is_count)
+            _execution_value(value, dtype, count=is_count)
             population = _population_index(
                 label,
-                process.infection_resolution() == "aggregate",
-                populations,
+                aggregate,
+                population_indices,
             )
         except (TypeError, ValueError) as error:
             raise type(error)(f"Observation {name!r}, row {i}: {error}") from error
@@ -345,9 +374,8 @@ class ModelData:
 
     Obtain this object with prepare_model_data(). Unpack model_kwargs into
     model.run(), supplying population_size and sampler settings separately.
-    training_start and training_end cover all supplied observation periods,
-    including rows with missing values. daily_dates also includes the model's
-    preceding initialization history. aligned_observations shows model positions
+    See prepare_model_data() for training_start and training_end. daily_dates
+    also includes initialization history. aligned_observations shows model positions
     and likelihood flags; regular count grids include initialization and absent
     cells. Changes to public dictionaries or tables do not alter the stored
     preparation records.
@@ -399,12 +427,9 @@ def prepare_model_data(
         Model created by PyrenewBuilder. Its initialization history, observation
         calendars, and population coverage determine array positions.
     observations
-        ObservationData objects keyed by configured process name. All supplied
-        rows determine the training window, including rows with missing values.
-        Remove undesired rows before calling this function. Missing count
+        ObservationData objects keyed by configured process name. Missing count
         processes are unobserved; measurements require rows establishing sensors.
-        Invalid rows and duplicates raise errors. Missing values contribute no
-        likelihood.
+        Invalid rows and duplicates raise errors.
     subpopulations
         Ordered population partition. Required for subpopulation latent models;
         optional with one entry for PopulationInfections.
@@ -418,18 +443,19 @@ def prepare_model_data(
     Raises
     ------
     ValueError
-        If no dated rows are supplied across all processes, or observation data
-        fails validation. Dated rows with entirely missing values are allowed.
+        If no dated rows are supplied, or observation data fails validation.
 
     Notes
     -----
     The inclusive training window runs from the earliest supplied period start
     to the latest supplied period end across all processes. Daily counts and
     measurements use their observation date for both bounds. Weekly counts use
-    the configured week-ending date and begin six days earlier. Initialization
-    history is added before training_start using the model's initialization length.
-    Keep dated rows with missing values to preserve coverage when masking data.
-    Use ModelData.for_prediction() to extend predictions beyond training_end.
+    the configured week-ending date and begin six days earlier.
+
+    Rows with missing values contribute no likelihood but still determine these
+    bounds. Keep them when masking values; remove rows before preparation to
+    exclude their periods. Initialization history is added before training_start
+    using the model's initialization length.
     """
     if not isinstance(model, MultiSignalModel) or not isinstance(observations, Mapping):
         raise TypeError("Expected a MultiSignalModel and observation mapping")
@@ -446,6 +472,12 @@ def prepare_model_data(
     unknown = set(observations) - set(model.observations)
     if unknown:
         raise ValueError(f"Unknown observation names: {sorted(unknown)}")
+    dtype = jnp.asarray(0.0).dtype
+    population_indices = (
+        None
+        if subpopulations is None
+        else {name: i for i, name in enumerate(subpopulations.names)}
+    )
     supplied_data: dict[str, ObservationData] = {}
     supplied_rows: dict[str, tuple[_Row, ...]] = {}
     for name, process in model.observations.items():
@@ -458,18 +490,10 @@ def prepare_model_data(
         )
         if not isinstance(supplied, ObservationData):
             raise TypeError(f"Observation {name!r}: expected ObservationData")
-        try:
-            data = ObservationData(
-                supplied.dates,
-                supplied.values,
-                subpopulations=supplied.subpopulations,
-                sensors=supplied.sensors,
-                reporting_cutoff_date=supplied.reporting_cutoff_date,
-            )
-        except (TypeError, ValueError) as error:
-            raise type(error)(f"Observation {name!r}: {error}") from error
-        supplied_data[name] = data
-        supplied_rows[name] = _observation_rows(name, process, data, subpopulations)
+        supplied_data[name] = supplied
+        supplied_rows[name] = _observation_rows(
+            name, process, supplied, population_indices, dtype
+        )
     all_rows = [row for rows in supplied_rows.values() for row in rows]
     if not all_rows:
         raise ValueError(
@@ -504,7 +528,7 @@ def prepare_model_data(
                 raise ValueError(
                     f"Observation {name!r}: reporting_cutoff_date is required"
                 )
-            reporting_offset = (_date(cutoff) - end).days
+            reporting_offset = (cutoff - end).days
             if reporting_offset < 0:
                 raise ValueError(
                     f"Observation {name!r}: reporting_cutoff_date must be on or after training_end"
@@ -533,10 +557,11 @@ def prepare_model_data(
             n_populations,
             reporting_offset,
             sensor_labels,
+            {label: i for i, label in enumerate(sensor_labels)},
         )
         records.append(record)
         kwargs[name] = (
-            _count_arguments(record, len(daily), axis_start, record.rows)
+            _count_arguments(record, len(daily), axis_start, record.rows, dtype=dtype)
             if is_count
             else _measurement_arguments(record, axis_start, record.rows)
         )
@@ -545,25 +570,9 @@ def prepare_model_data(
             and process.reporting_schedule == "regular"
         ):
             lookup = {(row.end, row.population): row for row in record.rows}
-            populations = (
-                [None]
-                if process.infection_resolution() == "aggregate"
-                else range(n_populations)
-            )
-            for period in range(n_periods):
-                period_start = axis_start + timedelta(
-                    days=offset + period * process.aggregation_period
-                )
-                period_end = period_start + timedelta(
-                    days=process.aggregation_period - 1
-                )
-                for pop in populations:
-                    row = lookup.get((period_end, pop))
-                    if row is None:
-                        row = _Row(period_start, period_end, None, pop, None, None)
-                    aligned.append(
-                        _inspection_row(row, record, subpopulations, axis_start)
-                    )
+            for empty_row in _calendar_rows(record, axis_start, n_periods):
+                row = lookup.get((empty_row.end, empty_row.population), empty_row)
+                aligned.append(_inspection_row(row, record, subpopulations, axis_start))
         else:
             aligned.extend(
                 _inspection_row(row, record, subpopulations, axis_start)

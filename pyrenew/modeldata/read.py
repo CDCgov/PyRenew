@@ -1,12 +1,11 @@
 """Read dated observation rows from Polars tables and local files."""
 
-from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 import polars as pl
 
-from pyrenew.modeldata.types import NumericValue, ObservationData, _date, _label, _value
+from pyrenew.modeldata.types import NumericValue, ObservationData, _label, _value
 
 _REQUIRED = {"observation", "date", "value"}
 _COLUMNS = _REQUIRED | {"subpopulation", "sensor"}
@@ -26,9 +25,8 @@ def read_observations_from_frame(frame: pl.DataFrame) -> dict[str, ObservationDa
     -------
     dict[str, ObservationData]
         Processes in first-appearance order, retaining input row order within
-        each process. Reporting cutoffs are unset and may be assigned afterward.
-        Rows with missing values are preserved and contribute to the training
-        coverage inferred by prepare_model_data().
+        each process. Reporting cutoffs are unset; set them with dataclasses.replace().
+        See prepare_model_data() for training-window rules.
     """
     if not isinstance(frame, pl.DataFrame):
         raise TypeError("frame must be a Polars DataFrame")
@@ -36,36 +34,28 @@ def read_observations_from_frame(frame: pl.DataFrame) -> dict[str, ObservationDa
         raise ValueError(
             f"Required columns: {sorted(_REQUIRED)}; accepted columns: {sorted(_COLUMNS)}"
         )
-    groups: dict[str, list[tuple[date, NumericValue, str | None, str | None]]] = {}
-    for i, row in enumerate(frame.iter_rows(named=True)):
+    groups: dict[str, list[int]] = {}
+    for i, name in enumerate(frame["observation"]):
         try:
-            name = _label(row["observation"], optional=False)
+            name = _label(name, optional=False)
         except (TypeError, ValueError) as error:
             raise type(error)(f"frame row {i}, observation: {error}") from error
         assert name is not None
+        groups.setdefault(name, []).append(i)
+    observations: dict[str, ObservationData] = {}
+    for name, indices in groups.items():
+        columns = frame[indices].to_dict(as_series=False)
         try:
-            entry = (
-                _date(row["date"]),
-                _value(row["value"]),
-                _label(row.get("subpopulation")),
-                _label(row.get("sensor")),
+            observations[name] = ObservationData(
+                columns["date"],
+                columns["value"],
+                subpopulations=columns.get("subpopulation"),
+                sensors=columns.get("sensor"),
+                _row_indices=indices,
             )
         except (TypeError, ValueError) as error:
-            raise type(error)(
-                f"Observation {name!r}, frame row {i}: {error}"
-            ) from error
-        if name not in groups:
-            groups[name] = []
-        groups[name].append(entry)
-    return {
-        name: ObservationData(
-            [row[0] for row in rows],
-            [row[1] for row in rows],
-            subpopulations=[row[2] for row in rows],
-            sensors=[row[3] for row in rows],
-        )
-        for name, rows in groups.items()
-    }
+            raise type(error)(f"Observation {name!r}, {error}") from error
+    return observations
 
 
 def _csv_value(value: str | None) -> int | float | None:
@@ -106,7 +96,7 @@ def read_observations_from_file(path: str | Path) -> dict[str, ObservationData]:
     dict[str, ObservationData]
         Dated observations with reporting cutoffs unset. File-access exceptions
         are preserved; invalid rows identify the process and file row.
-        Rows with missing values are preserved for training coverage.
+        See prepare_model_data() for training-window rules.
     """
     if not isinstance(path, (str, Path)):
         raise TypeError("path must be a string or pathlib.Path")

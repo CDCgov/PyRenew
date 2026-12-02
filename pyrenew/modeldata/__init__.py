@@ -1,8 +1,7 @@
 """Prepare dated observations and label predictions from builder-created models.
 
-prepare_model_data() uses all supplied observation periods to infer the training
-window, including rows with missing values. Select training data before preparation
-and use ModelData.for_prediction() to extend predictions beyond that window.
+See prepare_model_data() for training-window rules. Use ModelData.for_prediction()
+to prepare predictions and forecasts.
 """
 
 from pyrenew.modeldata.predict import PredictionData

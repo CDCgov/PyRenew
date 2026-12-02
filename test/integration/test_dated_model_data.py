@@ -1,6 +1,7 @@
 """Complete dated count workflows using the planned synthetic examples."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date, timedelta
 
 import jax
@@ -10,7 +11,6 @@ import numpyro
 import numpyro.distributions as dist
 import polars as pl
 import pytest
-from jax.typing import ArrayLike
 
 from pyrenew.ascertainment import IndependentAscertainment
 from pyrenew.deterministic import DeterministicPMF, DeterministicVariable
@@ -21,7 +21,7 @@ from pyrenew.latent import (
     SubpopulationInfections,
     WeeklyTemporalProcess,
 )
-from pyrenew.model import MultiSignalModel, PyrenewBuilder
+from pyrenew.model import MultiSignalModel
 from pyrenew.modeldata import (
     ModelData,
     SubpopulationData,
@@ -30,13 +30,10 @@ from pyrenew.modeldata import (
 )
 from pyrenew.observation import (
     HierarchicalNormalNoise,
-    MeasurementObservation,
-    PoissonNoise,
-    PopulationCounts,
-    SubpopulationCounts,
 )
 from pyrenew.randomvariable import DistributionalVariable, VectorizedVariable
 from pyrenew.time import MMWR_WEEK
+from test.modeldata_helpers import ExampleMeasurement, count_process, latent_builder
 
 
 def random_walk(name: str, sd: float) -> RandomWalk:
@@ -61,12 +58,8 @@ def hospital_ed() -> tuple[MultiSignalModel, ModelData, int, date]:
     tuple[MultiSignalModel, ModelData, int, date]
         Model, prepared data, population size, and forecast endpoint.
     """
-    builder = PyrenewBuilder()
-    builder.configure_latent(
+    builder = latent_builder(
         PopulationInfections,
-        gen_int_rv=DeterministicPMF("generation_interval", jnp.array([0.2, 0.5, 0.3])),
-        I0_rv=DeterministicVariable("initial_infections", 0.001),
-        log_rt_time_0_rv=DeterministicVariable("initial_log_rt", 0.0),
         single_rt_process=random_walk("rt_innovation_sd", 0.03),
     )
     ascertainment = IndependentAscertainment(
@@ -80,30 +73,18 @@ def hospital_ed() -> tuple[MultiSignalModel, ModelData, int, date]:
     )
     builder.add_ascertainment(ascertainment)
     builder.add_observation(
-        PopulationCounts(
-            name="hospital",
-            ascertainment_rate_rv=DeterministicVariable("hospital_rate", 0.02),
-            delay_distribution_rv=DeterministicPMF("hospital_delay", jnp.array([1.0])),
-            right_truncation_rv=DeterministicPMF(
-                "hospital_reporting_delay", jnp.array([0.2, 0.2, 0.2, 0.2, 0.2])
-            ),
-            noise=PoissonNoise(),
-            aggregation="weekly",
-            reporting_schedule="regular",
-            start_dow=MMWR_WEEK,
+        count_process(
+            "hospital",
+            DeterministicVariable("hospital_rate", 0.02),
+            reporting=[0.2, 0.2, 0.2, 0.2, 0.2],
         )
     )
     builder.add_observation(
-        PopulationCounts(
-            name="ed_visits",
-            ascertainment_rate_rv=ascertainment.for_signal("ed_visits"),
-            delay_distribution_rv=DeterministicPMF("ed_delay", jnp.array([1.0])),
-            right_truncation_rv=DeterministicPMF(
-                "ed_reporting_delay", jnp.array([0.4, 0.3, 0.2, 0.1])
-            ),
-            noise=PoissonNoise(),
-            aggregation="daily",
-            reporting_schedule="regular",
+        count_process(
+            "ed_visits",
+            ascertainment.for_signal("ed_visits"),
+            weekly=False,
+            reporting=[0.4, 0.3, 0.2, 0.1],
         )
     )
     model = builder.build()
@@ -118,8 +99,12 @@ def hospital_ed() -> tuple[MultiSignalModel, ModelData, int, date]:
         }
     )
     observations = read_observations_from_frame(hospital_ed_frame)
-    observations["hospital"].reporting_cutoff_date = date(2026, 1, 19)
-    observations["ed_visits"].reporting_cutoff_date = date(2026, 1, 18)
+    observations["hospital"] = replace(
+        observations["hospital"], reporting_cutoff_date=date(2026, 1, 19)
+    )
+    observations["ed_visits"] = replace(
+        observations["ed_visits"], reporting_cutoff_date=date(2026, 1, 18)
+    )
 
     model_data = prepare_model_data(
         model,
@@ -143,28 +128,18 @@ def mobility_counts() -> tuple[MultiSignalModel, ModelData, int, date]:
     mobility_matrix = jnp.array(
         [[0.90, 0.05, 0.10], [0.05, 0.90, 0.10], [0.05, 0.05, 0.80]]
     )
-    builder = PyrenewBuilder()
-    builder.configure_latent(
+    builder = latent_builder(
         MobilitySubpopulationInfections,
-        gen_int_rv=DeterministicPMF("generation_interval", jnp.array([0.2, 0.5, 0.3])),
-        I0_rv=DeterministicVariable("initial_infections", 0.001),
-        log_rt_time_0_rv=DeterministicVariable("initial_log_rt", 0.0),
         baseline_rt_process=random_walk("baseline_rt_sd", 0.02),
         subpop_rt_deviation_process=random_walk("regional_rt_sd", 0.01),
         mobility_matrix_rv=DeterministicVariable("mobility", mobility_matrix),
     )
     for name, rate in [("case_confirmations", 0.04), ("confirmed_deaths", 0.005)]:
         builder.add_observation(
-            SubpopulationCounts(
-                name=name,
-                ascertainment_rate_rv=DeterministicVariable(f"{name}_rate", rate),
-                delay_distribution_rv=DeterministicPMF(
-                    f"{name}_delay", jnp.array([1.0])
-                ),
-                noise=PoissonNoise(),
-                aggregation="weekly",
-                reporting_schedule="regular",
-                start_dow=MMWR_WEEK,
+            count_process(
+                name,
+                DeterministicVariable(f"{name}_rate", rate),
+                subpop=True,
             )
         )
     model = builder.build()
@@ -307,40 +282,6 @@ def hospital_wastewater() -> tuple[MultiSignalModel, ModelData, int, date]:
         Model, prepared data, population size, and forecast endpoint.
     """
 
-    class ExampleWastewater(MeasurementObservation):
-        """Model log concentration from per-capita infections and sensor effects."""
-
-        def validate(self) -> None:
-            """Check the shedding distribution and measurement noise."""
-            self._validate_pmf(self.temporal_pmf_rv(), "temporal_pmf_rv")
-            self.noise.validate()
-
-        def _predicted_obs(self, infections: ArrayLike) -> ArrayLike:
-            """Return daily log concentrations for each catchment before sensor effects.
-
-            Returns
-            -------
-            ArrayLike
-                Daily underlying measurement signal by population.
-            """
-            shedding_pmf = self.temporal_pmf_rv()
-
-            def convolve_catchment(values: ArrayLike) -> ArrayLike:
-                """Apply the shedding distribution to one catchment's infections.
-
-                Returns
-                -------
-                ArrayLike
-                    Shedding signal with the same daily axis as the infections.
-                """
-                convolved, _ = self._convolve_delay_with_alignment(values, shedding_pmf)
-                return convolved
-
-            shedding = jax.vmap(convolve_catchment, in_axes=1, out_axes=1)(
-                jnp.asarray(infections)
-            )
-            return jnp.log(500.0 * shedding)
-
     subpopulations = SubpopulationData(
         [
             ("Plant A catchment", 0.20),
@@ -349,28 +290,16 @@ def hospital_wastewater() -> tuple[MultiSignalModel, ModelData, int, date]:
         ],
         name="Example state",
     )
-    builder = PyrenewBuilder()
-    builder.configure_latent(
+    builder = latent_builder(
         SubpopulationInfections,
-        gen_int_rv=DeterministicPMF("generation_interval", jnp.array([0.2, 0.5, 0.3])),
-        I0_rv=DeterministicVariable("initial_infections", 0.001),
-        log_rt_time_0_rv=DeterministicVariable("initial_log_rt", 0.0),
         baseline_rt_process=random_walk("baseline_rt_sd", 0.03),
         subpop_rt_deviation_process=random_walk("catchment_rt_sd", 0.02),
     )
     builder.add_observation(
-        PopulationCounts(
-            name="hospital",
-            ascertainment_rate_rv=DeterministicVariable("hospital_rate", 0.02),
-            delay_distribution_rv=DeterministicPMF("hospital_delay", jnp.array([1.0])),
-            noise=PoissonNoise(),
-            aggregation="weekly",
-            reporting_schedule="regular",
-            start_dow=MMWR_WEEK,
-        )
+        count_process("hospital", DeterministicVariable("hospital_rate", 0.02))
     )
     builder.add_observation(
-        ExampleWastewater(
+        ExampleMeasurement(
             name="wastewater",
             temporal_pmf_rv=DeterministicPMF("shedding", jnp.array([1.0])),
             noise=HierarchicalNormalNoise(

@@ -1,5 +1,6 @@
 """Date conversion, missing values, and ordered population descriptions."""
 
+from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, date, datetime
 
 import jax.numpy as jnp
@@ -31,8 +32,11 @@ def test_dates_precision_and_copy() -> None:
     values[0] = 3
     assert result.values == (2**53 + 1, 0, None)
     assert result.dates == tuple(date(2026, 1, day) for day in [1, 2, 3])
-    result.reporting_cutoff_date = "2026-01-05"
-    assert result.reporting_cutoff_date == "2026-01-05"
+    updated = replace(result, reporting_cutoff_date="2026-01-05")
+    assert updated.reporting_cutoff_date == date(2026, 1, 5)
+    assert result.reporting_cutoff_date is None
+    with pytest.raises(FrozenInstanceError):
+        result.values = (3,)
     assert ObservationData([], []).dates == ()
 
 
@@ -168,3 +172,27 @@ def test_invalid_population_names(
     """Identify invalid whole-population names separately from partition entries."""
     with pytest.raises(error, match=f"population name: .*{message}"):
         SubpopulationData([("A", 1.0)], name=name)
+
+
+@pytest.mark.parametrize(
+    "changes,error,message",
+    [
+        (
+            {"reporting_cutoff_date": 123},
+            TypeError,
+            "reporting_cutoff_date: unsupported date",
+        ),
+        (
+            {"reporting_cutoff_date": "2026-02-30"},
+            ValueError,
+            "reporting_cutoff_date: invalid date",
+        ),
+    ],
+)
+def test_replacements_are_validated(
+    changes: dict[str, object], error: type[Exception], message: str
+) -> None:
+    """Replacing data applies the same validation as initial construction."""
+    data = ObservationData(["2026-01-04"], [1])
+    with pytest.raises(error, match=message):
+        replace(data, **changes)

@@ -13,6 +13,7 @@ from jax.typing import ArrayLike
 
 from pyrenew.modeldata.prepare import (
     ModelData,
+    _calendar_rows,
     _count_arguments,
     _daily_dates,
     _inspection_row,
@@ -53,8 +54,8 @@ class PredictionData:
     numpyro_predictive_args and unpack model_kwargs into posterior_predictive(),
     supplying the same population size used for fitting. output_rows lists the
     requested dates and quantities before sampling. training_start and training_end
-    preserve the bounds inferred from the supplied observation periods, including
-    rows with missing values. end_date is the requested prediction endpoint.
+    retain the fitting bounds (see prepare_model_data()); end_date is the prediction
+    endpoint.
     """
 
     model_kwargs: dict[str, object]
@@ -165,15 +166,12 @@ def _prepare_prediction(data: ModelData, end_date: DateInput) -> PredictionData:
         aggregate = process.infection_resolution() == "aggregate"
         targets = list(record.rows)
         if isinstance(process, CountObservation):
-            offset, n_periods = process.count_calendar(len(daily), axis_start.weekday())
-            for period in range(n_periods):
-                start = axis_start + timedelta(
-                    days=offset + period * process.aggregation_period
-                )
-                stop = start + timedelta(days=process.aggregation_period - 1)
-                if start >= data.training_start and stop > data.training_end:
-                    for pop in [None] if aggregate else range(record.n_populations):
-                        targets.append(_Row(start, stop, None, pop, None, None))
+            _, n_periods = process.count_calendar(len(daily), axis_start.weekday())
+            targets.extend(
+                row
+                for row in _calendar_rows(record, axis_start, n_periods)
+                if row.start >= data.training_start and row.end > data.training_end
+            )
             shape = (n_periods,) if aggregate else (n_periods, record.n_populations)
         else:
             combinations = {(row.population, row.sensor) for row in record.rows}

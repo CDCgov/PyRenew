@@ -126,7 +126,12 @@ def _label(value: object, *, optional: bool = True) -> str | None:
 
 
 def _convert_rows[T](
-    values: object, convert: Callable[[object], T], field: str, *, label: bool = False
+    values: object,
+    convert: Callable[[object], T],
+    field: str,
+    *,
+    label: bool = False,
+    row_indices: Sequence[int] | None = None,
 ) -> tuple[T, ...]:
     """Convert an input collection, identifying invalid fields and rows in errors.
 
@@ -144,7 +149,11 @@ def _convert_rows[T](
         try:
             result.append(convert(value))
         except (TypeError, ValueError) as error:
-            context = f"row {i}, {field}" if label else f"row {i}"
+            context = (
+                f"row {i}" if row_indices is None else f"frame row {row_indices[i]}"
+            )
+            if label:
+                context += f", {field}"
             raise type(error)(f"{context}: {error}") from error
     return tuple(result)
 
@@ -242,7 +251,7 @@ class SubpopulationData:
         return self.names.index(name)
 
 
-@dataclass(init=False)
+@dataclass(frozen=True, init=False)
 class ObservationData:
     """Hold dated values and optional population and sensor labels for one process.
 
@@ -251,8 +260,7 @@ class ObservationData:
     dates
         One-dimensional dates, datetimes, NumPy dates, or YYYY-MM-DD strings.
         Timestamps retain their calendar date without timezone conversion.
-        All dated rows, including rows with missing values, determine the training
-        window in prepare_model_data(). Weekly count dates label period ends.
+        Weekly count dates label period ends.
     values
         One-dimensional integers, floats, or missing values (None or NaN).
         Zero is observed; booleans, complex values, and infinities are rejected.
@@ -262,23 +270,23 @@ class ObservationData:
         Optional string labels, one per row. Measurements require sensor labels
         during preparation, including on rows with missing values.
     reporting_cutoff_date
-        Last reporting date represented by the input. May be assigned after
-        reading; preparation revalidates it. Required for reporting-adjusted counts.
+        Last reporting date represented by the input. Required for reporting-adjusted
+        counts. Use dataclasses.replace(data, reporting_cutoff_date=...) to set
+        it after reading.
 
     Notes
     -----
-    Collections are copied to tuples and must have matching lengths. An empty
-    ObservationData is valid, but prepare_model_data() requires at least one
-    dated row across all processes to infer training bounds. Each measurement
-    process also requires rows establishing its sensors. Process-specific value
-    and label checks occur during preparation.
+    Instances are immutable. Use dataclasses.replace() to change values or metadata;
+    replacements are validated just like new inputs. Collections are copied to
+    tuples and must have matching lengths. Empty inputs are allowed. See
+    prepare_model_data() for training-window and process-specific requirements.
     """
 
     dates: tuple[date, ...]
     values: tuple[NumericValue, ...]
     subpopulations: tuple[str | None, ...]
     sensors: tuple[str | None, ...]
-    reporting_cutoff_date: DateInput | None
+    reporting_cutoff_date: date | None
 
     def __init__(
         self,
@@ -288,34 +296,40 @@ class ObservationData:
         subpopulations: CollectionInput[str | None] | None = None,
         sensors: CollectionInput[str | None] | None = None,
         reporting_cutoff_date: DateInput | None = None,
+        _row_indices: Sequence[int] | None = None,
     ) -> None:
         """Copy rows, convert dates, and represent missing values as None."""
-        self.dates = _convert_rows(dates, _date, "dates")
-        self.values = _convert_rows(values, _value, "values")
+        object.__setattr__(
+            self,
+            "dates",
+            _convert_rows(dates, _date, "dates", row_indices=_row_indices),
+        )
+        object.__setattr__(
+            self,
+            "values",
+            _convert_rows(values, _value, "values", row_indices=_row_indices),
+        )
         for field, labels in (("subpopulations", subpopulations), ("sensors", sensors)):
             copied = (
                 (None,) * len(self.dates)
                 if labels is None
-                else _convert_rows(labels, _label, field, label=True)
+                else _convert_rows(
+                    labels, _label, field, label=True, row_indices=_row_indices
+                )
             )
-            setattr(self, field, copied)
-        if (
-            len(
-                {
-                    len(self.dates),
-                    len(self.values),
-                    len(self.subpopulations),
-                    len(self.sensors),
-                }
-            )
-            != 1
+            object.__setattr__(self, field, copied)
+        if any(
+            len(column) != len(self.dates)
+            for column in (self.values, self.subpopulations, self.sensors)
         ):
             raise ValueError(
                 "Dates, values, subpopulations, and sensors must have matching lengths"
             )
         try:
-            self.reporting_cutoff_date = (
-                None if reporting_cutoff_date is None else _date(reporting_cutoff_date)
+            object.__setattr__(
+                self,
+                "reporting_cutoff_date",
+                None if reporting_cutoff_date is None else _date(reporting_cutoff_date),
             )
         except (TypeError, ValueError) as error:
             raise type(error)(f"reporting_cutoff_date: {error}") from error

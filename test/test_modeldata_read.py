@@ -146,3 +146,34 @@ def test_csv_schema_errors(tmp_path: Path, contents: str) -> None:
     path.write_text(contents)
     with pytest.raises(ValueError, match="Required columns: .*accepted columns:"):
         read_observations_from_file(path)
+
+
+@pytest.mark.parametrize(
+    "column,invalid,error",
+    [
+        ("date", "invalid", ValueError),
+        ("value", float("inf"), ValueError),
+        ("sensor", " ", ValueError),
+        ("subpopulation", 123, TypeError),
+    ],
+)
+def test_interleaved_process_error_rows(
+    column: str, invalid: object, error: type[Exception]
+) -> None:
+    """Grouping processes retains original frame positions in conversion errors."""
+    columns = {
+        "observation": ["counts", "measure", "counts"],
+        "date": ["2026-01-01", "2026-01-02", "2026-01-03"],
+        "value": [1, 2, 3],
+        "sensor": [None, "S", None],
+        "subpopulation": [None, None, None],
+    }
+    columns[column][2] = invalid
+    frame = pl.DataFrame(
+        {
+            key: pl.Series(key, values, dtype=pl.Object)
+            for key, values in columns.items()
+        }
+    )
+    with pytest.raises(error, match="Observation 'counts', frame row 2"):
+        read_observations_from_frame(frame)

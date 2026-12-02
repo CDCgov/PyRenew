@@ -1,115 +1,97 @@
 """Dated fitting arrays checked against independently calculated positions."""
 
+from dataclasses import replace
 from datetime import date
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 import numpyro
-import numpyro.distributions as dist
 import polars as pl
 import pytest
+from numpy import nan
 
-from pyrenew.deterministic import DeterministicPMF, DeterministicVariable
-from pyrenew.latent import PopulationInfections, RandomWalk, SubpopulationInfections
-from pyrenew.model import MultiSignalModel, PyrenewBuilder
 from pyrenew.modeldata import ObservationData, SubpopulationData, prepare_model_data
-from pyrenew.observation import (
-    HierarchicalNormalNoise,
-    MeasurementObservation,
-    PoissonNoise,
-    PopulationCounts,
-    SubpopulationCounts,
-)
-from pyrenew.randomvariable import DistributionalVariable, VectorizedVariable
+from test.modeldata_helpers import make_model, measurement_model
 
 
-def make_model(
-    *,
-    subpop: bool = False,
-    weekly: bool = False,
-    irregular: bool = False,
-    reporting: bool = False,
-) -> MultiSignalModel:
-    """Build a small model with three initialization days and one count process.
-
-    Returns
-    -------
-    MultiSignalModel
-        Builder-created model with a single count process.
-    """
-    builder = PyrenewBuilder()
-    process = RandomWalk(innovation_sd_rv=DeterministicVariable("sd", 0.01))
-    builder.configure_latent(
-        SubpopulationInfections if subpop else PopulationInfections,
-        gen_int_rv=DeterministicPMF("gi", jnp.array([0.2, 0.5, 0.3])),
-        I0_rv=DeterministicVariable("initial", 0.001),
-        log_rt_time_0_rv=DeterministicVariable("log_rt", 0.0),
-        **(
-            {"baseline_rt_process": process, "subpop_rt_deviation_process": process}
-            if subpop
-            else {"single_rt_process": process}
+@pytest.mark.parametrize(
+    "subpop,irregular,weekly,obs,times,populations",
+    [
+        (False, False, False, [nan, nan, nan, 7, nan, nan], None, None),
+        (False, False, True, [7, nan], None, None),
+        (False, True, False, [7], [3], None),
+        (False, True, True, [7], [9], None),
+        (
+            True,
+            False,
+            False,
+            [[nan, nan], [nan, nan], [nan, nan], [7, nan], [nan, nan], [nan, nan]],
+            None,
+            [0, 1],
         ),
-    )
-    builder.add_observation(
-        (SubpopulationCounts if subpop else PopulationCounts)(
-            name="counts",
-            ascertainment_rate_rv=DeterministicVariable("rate", 0.1),
-            delay_distribution_rv=DeterministicPMF("delay", jnp.array([1.0])),
-            noise=PoissonNoise(),
-            aggregation="weekly" if weekly else "daily",
-            start_dow=6,
-            reporting_schedule="irregular" if irregular else "regular",
-            right_truncation_rv=DeterministicPMF("reporting", jnp.array([0.5, 0.5]))
-            if reporting
-            else None,
-        )
-    )
-    return builder.build()
-
-
-@pytest.mark.parametrize("subpop", [False, True])
-@pytest.mark.parametrize("irregular", [False, True])
-@pytest.mark.parametrize("weekly", [False, True])
-def test_count_arrays(subpop: bool, irregular: bool, weekly: bool) -> None:
-    """Dense and sparse arrays place observed and missing rows correctly."""
-    model = make_model(subpop=subpop, weekly=weekly, irregular=irregular)
-    populations = SubpopulationData([("B", 0.6), ("A", 0.4)]) if subpop else None
+        (True, False, True, [[7, nan], [nan, nan]], None, [0, 1]),
+        (True, True, False, [7], [3], [0]),
+        (True, True, True, [7], [9], [0]),
+    ],
+    ids=[
+        "population-daily",
+        "population-weekly",
+        "population-sparse-daily",
+        "population-sparse-weekly",
+        "subpopulation-daily",
+        "subpopulation-weekly",
+        "subpopulation-sparse-daily",
+        "subpopulation-sparse-weekly",
+    ],
+)
+def test_count_arrays(
+    subpop: bool,
+    irregular: bool,
+    weekly: bool,
+    obs: list[float] | list[list[float]],
+    times: list[int] | None,
+    populations: list[int] | None,
+) -> None:
+    """Place observed and missing rows on each dense or sparse count grid."""
     days = ["2026-01-17", "2026-01-10"] if weekly else ["2026-01-06", "2026-01-04"]
-    observations = ObservationData(
-        days, [None, 7], subpopulations=["A", "B"] if subpop else None
-    )
     data = prepare_model_data(
-        model,
-        {"counts": observations},
-        subpopulations=populations,
+        make_model(subpop=subpop, weekly=weekly, irregular=irregular),
+        {
+            "counts": ObservationData(
+                days, [None, 7], subpopulations=["A", "B"] if subpop else None
+            )
+        },
+        subpopulations=SubpopulationData([("B", 0.6), ("A", 0.4)]) if subpop else None,
     )
     args = data.model_kwargs["counts"]
-    n = model.latent.n_initialization_points
-    assert n == 3
-    if irregular:
-        np.testing.assert_array_equal(args["obs"], [7])
-        np.testing.assert_array_equal(
-            args["period_end_times"], [n + (6 if weekly else 0)]
-        )
-        if subpop:
-            np.testing.assert_array_equal(args["subpop_indices"], [0])
-        assert data.aligned_observations.height == 2
-    else:
-        expected = np.full(
-            (2 if weekly else 6, 2) if subpop else (2 if weekly else 6,), np.nan
-        )
-        expected[(0 if weekly else 3, 0) if subpop else (0 if weekly else 3)] = 7
-        np.testing.assert_array_equal(args["obs"], expected)
+    np.testing.assert_array_equal(args["obs"], obs)
+    np.testing.assert_array_equal(args.get("period_end_times"), times)
+    np.testing.assert_array_equal(args.get("subpop_indices"), populations)
+    assert data.aligned_observations.height == (2 if irregular else np.size(obs))
     assert data.aligned_observations["used_in_likelihood"].sum() == 1
     assert data.daily_dates[0] == date(2026, 1, 1)
     assert data.training_start == date(2026, 1, 4)
     assert data.training_end == date(2026, 1, 17 if weekly else 6)
+
+
+@pytest.mark.parametrize(
+    "subpop,weekly,irregular", [(False, False, False), (True, True, True)]
+)
+def test_count_execution(subpop: bool, weekly: bool, irregular: bool) -> None:
+    """Prepared dense population and sparse subpopulation counts condition the model."""
+    model = make_model(subpop=subpop, weekly=weekly, irregular=irregular)
+    data = prepare_model_data(
+        model,
+        {
+            "counts": ObservationData(
+                ["2026-01-10"], [7], subpopulations=["B"] if subpop else None
+            )
+        },
+        subpopulations=SubpopulationData([("B", 0.6), ("A", 0.4)]) if subpop else None,
+    )
     with numpyro.handlers.seed(rng_seed=1), numpyro.handlers.trace() as trace:
         model.sample(population_size=10000, **data.model_kwargs)
     assert trace["counts_obs"]["is_observed"]
-    observations.values = (999, 999)
-    assert data._processes[0].rows[0].value == 7
 
 
 def test_supplied_periods_duplicates_and_invalid_rows() -> None:
@@ -158,10 +140,9 @@ def test_empty_and_reporting(irregular: bool) -> None:
     assert data.training_start == data.training_end == date(2026, 1, 5)
     with numpyro.handlers.seed(rng_seed=1):
         model.sample(population_size=1000, **data.model_kwargs)
-    for cutoff in ["invalid", "2026-01-04"]:
-        supplied.reporting_cutoff_date = cutoff
-        with pytest.raises(ValueError, match="reporting_cutoff_date"):
-            prepare_model_data(model, observations)
+    observations["counts"] = replace(supplied, reporting_cutoff_date="2026-01-04")
+    with pytest.raises(ValueError, match="reporting_cutoff_date"):
+        prepare_model_data(model, observations)
 
 
 @pytest.mark.parametrize(
@@ -282,49 +263,6 @@ def test_duplicate_after_population_resolution() -> None:
         )
 
 
-class ExampleMeasurement(MeasurementObservation):
-    """A simple signed signal for checking measurement preparation."""
-
-    def validate(self) -> None:
-        """Validate the supplied noise and temporal distribution."""
-        self.noise.validate()
-        self._validate_pmf(self.temporal_pmf_rv(), "temporal_pmf_rv")
-
-    def _predicted_obs(self, infections: jax.Array) -> jax.Array:
-        """Return a daily signed signal before sensor effects.
-
-        Returns
-        -------
-        jax.Array
-            Daily underlying measurement signal by population.
-        """
-        return jnp.log(infections)
-
-
-def measurement_model() -> MultiSignalModel:
-    """Add a compatible measurement process to a two-population builder model.
-
-    Returns
-    -------
-    MultiSignalModel
-        Model containing count and measurement processes.
-    """
-    model = make_model(subpop=True)
-    model.observations["measure"] = ExampleMeasurement(
-        "measure",
-        DeterministicPMF("temporal", jnp.array([1.0])),
-        HierarchicalNormalNoise(
-            sensor_mode_rv=VectorizedVariable(
-                "modes", DistributionalVariable("mode", dist.Normal(0, 1))
-            ),
-            sensor_sd_rv=VectorizedVariable(
-                "sds", DistributionalVariable("sd", dist.LogNormal(0, 1))
-            ),
-        ),
-    )
-    return model
-
-
 def test_measurement_fitting() -> None:
     """All supplied sensors and dates are retained, including missing-only sensors."""
     model = measurement_model()
@@ -353,7 +291,7 @@ def test_measurement_fitting() -> None:
     assert (
         data.aligned_observations.filter(pl.col("observation") == "measure").height == 4
     )
-    supplied.values = (None,) * 4
+    supplied = replace(supplied, values=(None,) * 4)
     empty = prepare_model_data(
         model,
         {"measure": supplied},
@@ -568,17 +506,3 @@ def test_count_overflow(x64: bool) -> None:
         prepare_model_data(
             make_model(), {"counts": ObservationData(["2026-01-04"], [10**1000])}
         )
-
-
-@pytest.mark.parametrize(
-    "cutoff,error,message",
-    [(123, TypeError, "unsupported date"), ("2026-02-30", ValueError, "invalid date")],
-)
-def test_invalid_assigned_reporting_cutoff(
-    cutoff: object, error: type[Exception], message: str
-) -> None:
-    """Revalidate assigned cutoff dates and identify their process and field."""
-    supplied = ObservationData(["2026-01-04"], [1])
-    supplied.reporting_cutoff_date = cutoff
-    with pytest.raises(error, match=f"counts.*reporting_cutoff_date: {message}"):
-        prepare_model_data(make_model(reporting=True), {"counts": supplied})

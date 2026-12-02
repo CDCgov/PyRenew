@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 
 from pyrenew.modeldata import ObservationData, SubpopulationData, prepare_model_data
-from test.test_modeldata_prepare import make_model
+from test.modeldata_helpers import make_model, measurement_model
 
 
 @pytest.mark.parametrize(
@@ -72,7 +72,6 @@ def test_request_snapshots_and_reporting() -> None:
     )
     first = data.for_prediction(end_date="2026-01-06")
     assert first.model_kwargs["counts"]["right_truncation_offset"] is None
-    supplied.dates = ()
     data.model_kwargs["counts"].clear()
     data.model_kwargs["obs_start_date"] = date(2000, 1, 1)
     data.sensor_labels.clear()
@@ -83,13 +82,67 @@ def test_request_snapshots_and_reporting() -> None:
     assert second.model_kwargs["obs_start_date"] == date(2026, 1, 4)
 
 
-@pytest.mark.parametrize("subpop", [False, True])
-@pytest.mark.parametrize("irregular", [False, True])
-def test_fabricated_count_samples(subpop: bool, irregular: bool) -> None:
-    """Distinct array values independently identify each selected position."""
-    model = make_model(subpop=subpop, irregular=irregular)
+@pytest.mark.parametrize(
+    "subpop,irregular,predicted_shape,observed_shape,expected",
+    [
+        (
+            False,
+            False,
+            (2, 6),
+            (2, 6),
+            [
+                [3.25, 103, 4.25, 104, 5.25, 105],
+                [9.25, 109, 10.25, 110, 11.25, 111],
+            ],
+        ),
+        (
+            False,
+            True,
+            (2, 6),
+            (2, 3),
+            [
+                [3.25, 100, 4.25, 101, 5.25, 102],
+                [9.25, 103, 10.25, 104, 11.25, 105],
+            ],
+        ),
+        (
+            True,
+            False,
+            (2, 6, 2),
+            (2, 6, 2),
+            [
+                [6.25, 106, 9.25, 109, 10.25, 110, 11.25, 111],
+                [18.25, 118, 21.25, 121, 22.25, 122, 23.25, 123],
+            ],
+        ),
+        (
+            True,
+            True,
+            (2, 6, 2),
+            (2, 4),
+            [
+                [6.25, 100, 9.25, 101, 10.25, 102, 11.25, 103],
+                [18.25, 104, 21.25, 105, 22.25, 106, 23.25, 107],
+            ],
+        ),
+    ],
+    ids=[
+        "population-dense",
+        "population-sparse",
+        "subpopulation-dense",
+        "subpopulation-sparse",
+    ],
+)
+def test_fabricated_count_samples(
+    subpop: bool,
+    irregular: bool,
+    predicted_shape: tuple[int, ...],
+    observed_shape: tuple[int, ...],
+    expected: list[list[float]],
+) -> None:
+    """Distinct values identify each selected position and preserve draw order."""
     data = prepare_model_data(
-        model,
+        make_model(subpop=subpop, irregular=irregular),
         {
             "counts": ObservationData(
                 ["2026-01-05", "2026-01-04"],
@@ -100,48 +153,25 @@ def test_fabricated_count_samples(subpop: bool, irregular: bool) -> None:
         subpopulations=SubpopulationData([("B", 0.6), ("A", 0.4)]) if subpop else None,
     )
     request = data.for_prediction(end_date="2026-01-06")
-    shape = (2, 6, 2) if subpop else (2, 6)
-    predicted = np.arange(np.prod(shape)).reshape(shape) + 0.25
-    observed = (
-        np.arange(2 * (4 if subpop else 3)).reshape(2, -1) + 100
-        if irregular
-        else np.floor(predicted) + 100
-    )
+    predicted = np.arange(np.prod(predicted_shape)).reshape(predicted_shape) + 0.25
+    observed = np.arange(np.prod(observed_shape)).reshape(observed_shape) + 100
     frame = request.to_frame(
         {"counts_predicted": predicted, "counts_obs": observed, "extra": np.zeros(9)}
     )
-    for draw in [0, 1]:
-        pred = (
-            [
-                predicted[draw, 3, 0],
-                predicted[draw, 4, 1],
-                predicted[draw, 5, 0],
-                predicted[draw, 5, 1],
-            ]
-            if subpop
-            else predicted[draw, 3:].tolist()
-        )
-        obs = (
-            observed[draw].tolist()
-            if irregular
-            else (
-                [
-                    observed[draw, 3, 0],
-                    observed[draw, 4, 1],
-                    observed[draw, 5, 0],
-                    observed[draw, 5, 1],
-                ]
-                if subpop
-                else observed[draw, 3:].tolist()
-            )
-        )
-        assert frame.filter(pl.col("draw") == draw)["value"].to_list() == [
-            v for pair in zip(pred, obs) for v in pair
-        ]
+    assert frame["value"].to_list() == np.asarray(expected).ravel().tolist()
+    assert frame["draw"].to_list() == [0] * len(expected[0]) + [1] * len(expected[1])
+
+
+def test_output_snapshot() -> None:
+    """Editing the exposed target table does not change sample labeling."""
+    data = prepare_model_data(
+        make_model(), {"counts": ObservationData(["2026-01-04"], [1])}
+    )
+    request = data.for_prediction(end_date="2026-01-04")
+    samples = {"counts_predicted": np.ones((1, 4)), "counts_obs": np.ones((1, 4))}
+    expected = request.to_frame(samples)
     request.output_rows = pl.DataFrame()
-    assert request.to_frame(
-        {"counts_predicted": predicted, "counts_obs": observed}
-    ).equals(frame)
+    assert request.to_frame(samples).equals(expected)
 
 
 def test_output_errors_empty_and_zero_draws() -> None:
@@ -174,8 +204,6 @@ def test_output_errors_empty_and_zero_draws() -> None:
 
 def test_measurement_requests_and_samples() -> None:
     """Forecast established pairs and share one underlying signal across sensors."""
-    from test.test_modeldata_prepare import measurement_model
-
     model = measurement_model()
     data = prepare_model_data(
         model,
