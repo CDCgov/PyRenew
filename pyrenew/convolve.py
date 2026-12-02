@@ -295,17 +295,21 @@ def compute_prop_already_reported(
     n_timepoints
         Number of timepoints in the output array.
     right_truncation_offset
-        Number of additional timepoints beyond the last observation
-        for which reports could still arrive. An offset of 0 means
-        the last timepoint has only had time for delay-0 reports.
+        Reporting cutoff minus the final timepoint of the supplied axis,
+        in time units. An offset of 0 means the final timepoint has only
+        had time for delay-0 reports. A negative offset places the cutoff
+        before the final timepoint; timepoints after the cutoff have no
+        reports yet.
 
     Returns
     -------
     ArrayLike
         Array of shape (n_timepoints,) where each entry is the
         proportion of events already reported at that timepoint.
-        Earlier timepoints are 1.0 (fully reported); recent
-        timepoints approach reporting_delay_pmf[0] (minimally reported).
+        Timepoints old enough for all reporting delays are 1.0 (fully
+        reported). The cutoff timepoint has proportion
+        ``reporting_delay_pmf[0]``; timepoints after the cutoff have
+        proportion 0.0.
 
     Notes
     -----
@@ -313,10 +317,9 @@ def compute_prop_already_reported(
     support (minus ``right_truncation_offset``), returns the final ``n_timepoints``
     entries of the full-support result.
     """
-    if right_truncation_offset < 0:
-        raise ValueError("right_truncation_offset must be nonnegative")
     cdf = jnp.cumsum(reporting_delay_pmf)
-    tail = jnp.flip(cdf[right_truncation_offset:])
+    cdf = jnp.pad(cdf, (max(-right_truncation_offset, 0), 0))
+    tail = jnp.flip(cdf[max(right_truncation_offset, 0) :])
     if n_timepoints <= tail.shape[0]:
         # Short observation window: keep the most recent timepoints.
         return tail[tail.shape[0] - n_timepoints :]

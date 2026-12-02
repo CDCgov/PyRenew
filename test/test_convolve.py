@@ -539,10 +539,10 @@ def test_compute_prop_already_reported_short_window(
 
 
 @pytest.mark.parametrize("n_timepoints", [1, 2, 3, 4, 5])
-@pytest.mark.parametrize("right_truncation_offset", [0, 1])
+@pytest.mark.parametrize("right_truncation_offset", [-5, -2, -1, 0, 1])
 def test_compute_prop_already_reported_short_window_matches_full(
-    n_timepoints, right_truncation_offset
-):
+    n_timepoints: int, right_truncation_offset: int
+) -> None:
     """
     A short window's result must equal the last n_timepoints entries
     of the full-support result: truncation only affects recent
@@ -554,9 +554,41 @@ def test_compute_prop_already_reported_short_window_matches_full(
     assert_array_equal(short, full[-n_timepoints:])
 
 
-def test_negative_reporting_offset_rejected() -> None:
-    """Direct reporting calculations reject negative offsets."""
-    from pyrenew.convolve import compute_prop_already_reported
+@pytest.mark.parametrize(
+    ["n_timepoints", "right_truncation_offset", "expected"],
+    [
+        (5, -1, [1.0, 1.0, 0.5, 0.2, 0.0]),
+        (5, -2, [1.0, 0.5, 0.2, 0.0, 0.0]),
+        (7, -4, [1.0, 0.5, 0.2, 0.0, 0.0, 0.0, 0.0]),
+        (5, -5, [0.0, 0.0, 0.0, 0.0, 0.0]),
+        (3, -5, [0.0, 0.0, 0.0]),
+        (2, -1, [0.2, 0.0]),
+        (1, -1, [0.0]),
+        (0, -1, []),
+    ],
+)
+def test_compute_prop_already_reported_negative_offset(
+    n_timepoints: int, right_truncation_offset: int, expected: list[float]
+) -> None:
+    """Use the reporting CDF through the cutoff and zero after it."""
+    result = pc.compute_prop_already_reported(
+        jnp.array([0.2, 0.3, 0.5]), n_timepoints, right_truncation_offset
+    )
+    assert result.shape == (n_timepoints,)
+    assert_array_equal(result, jnp.array(expected))
 
-    with pytest.raises(ValueError, match="right_truncation_offset"):
-        compute_prop_already_reported(jnp.array([0.5, 0.5]), 2, -1)
+
+@pytest.mark.parametrize("pmf", [[0.2, 0.3, 0.5], [1.0], [0.0, 0.4, 0.6]])
+@pytest.mark.parametrize("n_timepoints", [0, 1, 2, 5, 8])
+@pytest.mark.parametrize("right_truncation_offset", [-10, -3, -1])
+def test_compute_prop_already_reported_matches_padded_pmf(
+    pmf: list[float], n_timepoints: int, right_truncation_offset: int
+) -> None:
+    """Negative offsets match the caller workaround of padding the PMF."""
+    result = pc.compute_prop_already_reported(
+        jnp.array(pmf), n_timepoints, right_truncation_offset
+    )
+    padded_pmf = jnp.array([0.0] * -right_truncation_offset + pmf)
+    expected = pc.compute_prop_already_reported(padded_pmf, n_timepoints, 0)
+    assert result.shape == (n_timepoints,)
+    np.testing.assert_allclose(result, expected, rtol=1e-6)

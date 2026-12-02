@@ -299,7 +299,10 @@ class CountObservation(BaseObservationProcess):
             Predicted counts. Shape: (n_timepoints,) or
             (n_timepoints, n_subpops).
         right_truncation_offset
-            Number of additional reporting days that have occurred since the last observation. 0 implies only 0-delay reports have arrived for the last observed timepoint, 1 implies 0 and 1 delay reports have arrived, et cetera.
+            Reporting cutoff minus the final day of the predicted daily
+            axis, in days. An offset of 0 allows only delay-0 reports for
+            the final day. Negative offsets give zero reporting proportions
+            for days after the cutoff.
 
         Returns
         -------
@@ -450,8 +453,9 @@ class CountObservation(BaseObservationProcess):
             ``aggregation == "weekly"``.
         right_truncation_offset
             If set (together with ``right_truncation_rv``), the
-            number of additional reporting days that have occurred
-            since the last observation.
+            reporting cutoff minus the final day of the shared daily
+            axis, in days. Negative offsets give zero reporting proportions
+            for days after the cutoff.
 
         Returns
         -------
@@ -772,7 +776,9 @@ class PopulationCounts(CountObservation):
         right_truncation_offset
             If provided (and ``right_truncation_rv`` was set at
             construction), apply right-truncation adjustment to the
-            daily predictions.
+            daily predictions. The offset is the reporting cutoff minus
+            the final day of the shared daily axis, in days. Negative
+            offsets give zero reporting proportions for days after the cutoff.
         first_day_dow
             Day-of-week index of the first timepoint on the shared
             time axis (0=Monday, 6=Sunday, ISO convention). Required
@@ -1016,7 +1022,9 @@ class SubpopulationCounts(CountObservation):
         right_truncation_offset
             If provided (and ``right_truncation_rv`` was set at
             construction), apply right-truncation adjustment to the
-            daily predictions.
+            daily predictions. The offset is the reporting cutoff minus
+            the final day of the shared daily axis, in days. Negative
+            offsets give zero reporting proportions for days after the cutoff.
         first_day_dow
             Day-of-week index of the first timepoint on the shared
             time axis (0=Monday, 6=Sunday, ISO convention). Required
