@@ -60,7 +60,7 @@ $$
   \lambda(t) = F(k_t) \cdot \mu(t)
 $$
 
-where $F$ is the CDF of the reporting delay and $k_t$ is the number of days between timepoint $t$ and the **reporting cutoff** (the last reporting date represented in the dataset).
+where $F$ is the CDF of the reporting delay and $k_t$ is the number of days between timepoint $t$ and the **reporting cutoff**. The cutoff is the caller-supplied reporting reference date: events occurring on this date have reporting proportion `reporting_delay_pmf[0]`.
 Concretely, let $T$ denote the final day of the shared model axis and let $\text{offset} = \text{reporting cutoff} - T$ be the signed number of days from day $T$ to the cutoff (the `right_truncation_offset` parameter).
 Then:
 
