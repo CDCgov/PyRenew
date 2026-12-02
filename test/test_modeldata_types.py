@@ -113,3 +113,58 @@ def test_datetime_collection_and_local_date() -> None:
         np.array(["2026-01-01T23:00"], dtype="datetime64[m]"),
     ]:
         assert ObservationData(dates, [1]).dates == (date(2026, 1, 1),)
+
+
+@pytest.mark.parametrize("values", [1, "1", {1}])
+def test_unsupported_value_collections(values: object) -> None:
+    """Reject scalar, string, and unordered inputs with field context."""
+    with pytest.raises(TypeError, match="values: expected a sequence"):
+        ObservationData(["2026-01-01"], values)
+
+
+@pytest.mark.parametrize(
+    "value", [np.datetime64("0000-01-01"), np.datetime64("10000-01-01")]
+)
+def test_dates_outside_python_range(value: np.datetime64) -> None:
+    """Report out-of-range NumPy dates as invalid dates with row context."""
+    with pytest.raises(ValueError, match="row 0: invalid date"):
+        ObservationData([value], [1])
+
+
+@pytest.mark.parametrize(
+    "pairs,error,message",
+    [
+        (None, TypeError, "subpopulations: expected a sequence"),
+        (np.ones((1, 2)), ValueError, "subpopulations: expected a one-dimensional"),
+        ([1], TypeError, "subpopulations entry 0: expected a sequence"),
+        (
+            [np.ones((1, 2))],
+            ValueError,
+            "subpopulations entry 0: expected a one-dimensional",
+        ),
+        ([("A",)], ValueError, "Each subpopulation must have a name and fraction"),
+        (
+            [("A", 1.0, "extra")],
+            ValueError,
+            "Each subpopulation must have a name and fraction",
+        ),
+    ],
+)
+def test_malformed_partitions(
+    pairs: object, error: type[Exception], message: str
+) -> None:
+    """Reject malformed partition containers and entries with useful context."""
+    with pytest.raises(error, match=message):
+        SubpopulationData(pairs)
+
+
+@pytest.mark.parametrize(
+    "name,error,message",
+    [(1, TypeError, "string label"), (" ", ValueError, "must not be empty")],
+)
+def test_invalid_population_names(
+    name: object, error: type[Exception], message: str
+) -> None:
+    """Identify invalid whole-population names separately from partition entries."""
+    with pytest.raises(error, match=f"population name: .*{message}"):
+        SubpopulationData([("A", 1.0)], name=name)

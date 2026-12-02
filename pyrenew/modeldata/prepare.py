@@ -504,10 +504,7 @@ def prepare_model_data(
                 raise ValueError(
                     f"Observation {name!r}: reporting_cutoff_date is required"
                 )
-            try:
-                reporting_offset = (_date(cutoff) - end).days
-            except (TypeError, ValueError) as error:
-                raise type(error)(f"reporting_cutoff_date: {error}") from error
+            reporting_offset = (_date(cutoff) - end).days
             if reporting_offset < 0:
                 raise ValueError(
                     f"Observation {name!r}: reporting_cutoff_date must be on or after training_end"

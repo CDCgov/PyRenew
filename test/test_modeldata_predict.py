@@ -10,6 +10,21 @@ from pyrenew.modeldata import ObservationData, SubpopulationData, prepare_model_
 from test.test_modeldata_prepare import make_model
 
 
+@pytest.mark.parametrize(
+    "end_date,error,message",
+    [(123, TypeError, "unsupported date"), ("2026-02-30", ValueError, "invalid date")],
+)
+def test_invalid_prediction_end_dates(
+    end_date: object, error: type[Exception], message: str
+) -> None:
+    """Invalid prediction dates retain their error type and identify end_date."""
+    data = prepare_model_data(
+        make_model(), {"counts": ObservationData(["2026-01-04"], [1])}
+    )
+    with pytest.raises(error, match=f"end_date: {message}"):
+        data.for_prediction(end_date=end_date)
+
+
 @pytest.mark.parametrize("irregular", [False, True])
 @pytest.mark.parametrize("subpop", [False, True])
 def test_count_requests(irregular: bool, subpop: bool) -> None:

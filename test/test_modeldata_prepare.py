@@ -484,3 +484,101 @@ def test_unknown_process_and_unneeded_cutoff() -> None:
                 )
             },
         )
+
+
+def test_invalid_preparation_input_types() -> None:
+    """Require a model, an observation mapping, and the documented data objects."""
+    model = make_model()
+    observations = {"counts": ObservationData(["2026-01-04"], [1])}
+    with pytest.raises(TypeError, match="Expected a MultiSignalModel"):
+        prepare_model_data(None, observations)
+    with pytest.raises(TypeError, match="observation mapping"):
+        prepare_model_data(model, [])
+    with pytest.raises(TypeError, match="subpopulations must be SubpopulationData"):
+        prepare_model_data(model, observations, subpopulations=[("A", 1.0)])
+    with pytest.raises(
+        TypeError, match="Observation 'counts': expected ObservationData"
+    ):
+        prepare_model_data(model, {"counts": [1]})
+
+
+def test_incompatible_population_descriptions() -> None:
+    """Require a partition for subpopulation models and one entry for population models."""
+    observations = {"counts": ObservationData(["2026-01-04"], [1])}
+    with pytest.raises(
+        ValueError, match="Subpopulation latent models require SubpopulationData"
+    ):
+        prepare_model_data(make_model(subpop=True), observations)
+    with pytest.raises(
+        ValueError, match="PopulationInfections requires one subpopulation"
+    ):
+        prepare_model_data(
+            make_model(),
+            observations,
+            subpopulations=SubpopulationData([("A", 0.4), ("B", 0.6)]),
+        )
+
+
+def test_unsupported_observation_process() -> None:
+    """Identify processes that cannot be prepared as counts or measurements."""
+    model = make_model()
+    model.observations["unsupported"] = object()
+    with pytest.raises(
+        NotImplementedError,
+        match="Observation 'unsupported': unsupported observation process",
+    ):
+        prepare_model_data(model, {"counts": ObservationData(["2026-01-04"], [1])})
+
+
+@pytest.mark.parametrize("subpop", [False, True])
+def test_population_counts_reject_subpopulation_labels(subpop: bool) -> None:
+    """Whole-population counts cannot select a constituent population by label."""
+    model = make_model(subpop=subpop)
+    model.observations["counts"] = make_model().observations["counts"]
+    with pytest.raises(
+        ValueError, match="counts.*row 0: subpopulation label must be null"
+    ):
+        prepare_model_data(
+            model,
+            {"counts": ObservationData(["2026-01-04"], [1], subpopulations=["A"])},
+            subpopulations=SubpopulationData([("A", 0.4), ("B", 0.6)])
+            if subpop
+            else None,
+        )
+
+
+def test_counts_reject_sensor_labels() -> None:
+    """Count observations reject sensor labels even when their values are missing."""
+    with pytest.raises(
+        ValueError, match="counts.*row 0: counts require null sensor labels"
+    ):
+        prepare_model_data(
+            make_model(),
+            {"counts": ObservationData(["2026-01-04"], [None], sensors=["S"])},
+        )
+
+
+@pytest.mark.parametrize("x64", [False, True])
+def test_count_overflow(x64: bool) -> None:
+    """Report integers too large for floating-point conversion with row context."""
+    with (
+        jax.enable_x64(x64),
+        pytest.raises(ValueError, match="counts.*row 0: value cannot be represented"),
+    ):
+        prepare_model_data(
+            make_model(), {"counts": ObservationData(["2026-01-04"], [10**1000])}
+        )
+
+
+@pytest.mark.parametrize(
+    "cutoff,error,message",
+    [(123, TypeError, "unsupported date"), ("2026-02-30", ValueError, "invalid date")],
+)
+def test_invalid_assigned_reporting_cutoff(
+    cutoff: object, error: type[Exception], message: str
+) -> None:
+    """Revalidate assigned cutoff dates and identify their process and field."""
+    supplied = ObservationData(["2026-01-04"], [1])
+    supplied.reporting_cutoff_date = cutoff
+    with pytest.raises(error, match=f"counts.*reporting_cutoff_date: {message}"):
+        prepare_model_data(make_model(reporting=True), {"counts": supplied})

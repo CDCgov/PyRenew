@@ -94,3 +94,55 @@ def test_empty_files_and_invalid_csv_values(tmp_path: Path) -> None:
     path.write_text("observation,date,value\ncounts,2026-01-04,nope\n")
     with pytest.raises(ValueError, match="counts.*frame row 0"):
         read_observations_from_file(path)
+
+
+def test_invalid_reader_input_types() -> None:
+    """Reject unsupported table and path objects before attempting to read them."""
+    with pytest.raises(TypeError, match="frame must be a Polars DataFrame"):
+        read_observations_from_frame([])
+    with pytest.raises(TypeError, match="path must be a string or pathlib.Path"):
+        read_observations_from_file(123)
+
+
+@pytest.mark.parametrize(
+    "label,error,message",
+    [(None, TypeError, "string label"), (" ", ValueError, "must not be empty")],
+)
+def test_invalid_observation_labels(
+    label: str | None, error: type[Exception], message: str
+) -> None:
+    """Invalid process labels identify the offending row and retain the error type."""
+    frame = pl.DataFrame(
+        {
+            "observation": ["counts", label],
+            "date": ["2026-01-01", "2026-01-02"],
+            "value": [1, 2],
+        }
+    )
+    with pytest.raises(error, match=f"frame row 1, observation: .*{message}"):
+        read_observations_from_frame(frame)
+
+
+@pytest.mark.parametrize("value", ["Infinity", "-Infinity"])
+def test_csv_infinite_values(tmp_path: Path, value: str) -> None:
+    """Reject infinite CSV values with the process name and row number."""
+    path = tmp_path / "input.csv"
+    path.write_text(f"observation,date,value\ncounts,2026-01-04,{value}\n")
+    with pytest.raises(ValueError, match="counts.*frame row 0: .*finite or missing"):
+        read_observations_from_file(path)
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "observation,date\ncounts,2026-01-04\n",
+        "observation,date,value,extra\ncounts,2026-01-04,1,unexpected\n",
+    ],
+    ids=["missing-column", "unexpected-column"],
+)
+def test_csv_schema_errors(tmp_path: Path, contents: str) -> None:
+    """CSV schema errors use the same validation message as table inputs."""
+    path = tmp_path / "input.csv"
+    path.write_text(contents)
+    with pytest.raises(ValueError, match="Required columns: .*accepted columns:"):
+        read_observations_from_file(path)
