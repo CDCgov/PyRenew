@@ -52,7 +52,9 @@ class PredictionData:
     Obtain this object with ModelData.for_prediction(). Pass return_sites through
     numpyro_predictive_args and unpack model_kwargs into posterior_predictive(),
     supplying the same population size used for fitting. output_rows lists the
-    requested dates and quantities before sampling.
+    requested dates and quantities before sampling. training_start and training_end
+    preserve the bounds inferred from the supplied observation periods, including
+    rows with missing values. end_date is the requested prediction endpoint.
     """
 
     model_kwargs: dict[str, object]

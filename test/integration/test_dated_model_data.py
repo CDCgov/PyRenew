@@ -124,8 +124,6 @@ def hospital_ed() -> tuple[MultiSignalModel, ModelData, int, date]:
     model_data = prepare_model_data(
         model,
         observations,
-        training_start=date(2026, 1, 4),
-        training_end=date(2026, 1, 17),
     )
 
     return model, model_data, population_size, forecast_end
@@ -190,8 +188,6 @@ def mobility_counts() -> tuple[MultiSignalModel, ModelData, int, date]:
         model,
         observations,
         subpopulations=subpopulations,
-        training_start=date(2026, 5, 17),
-        training_end=date(2026, 7, 11),
     )
 
     return model, model_data, population_size, forecast_end
@@ -422,8 +418,6 @@ def hospital_wastewater() -> tuple[MultiSignalModel, ModelData, int, date]:
         model,
         observations,
         subpopulations=subpopulations,
-        training_start=date(2026, 1, 4),
-        training_end=date(2026, 1, 17),
     )
 
     return model, model_data, population_size, forecast_end

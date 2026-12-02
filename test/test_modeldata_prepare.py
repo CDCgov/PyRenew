@@ -82,8 +82,6 @@ def test_count_arrays(subpop: bool, irregular: bool, weekly: bool) -> None:
     data = prepare_model_data(
         model,
         {"counts": observations},
-        training_start="2026-01-04",
-        training_end="2026-01-17",
         subpopulations=populations,
     )
     args = data.model_kwargs["counts"]
@@ -99,12 +97,14 @@ def test_count_arrays(subpop: bool, irregular: bool, weekly: bool) -> None:
         assert data.aligned_observations.height == 2
     else:
         expected = np.full(
-            (2 if weekly else 17, 2) if subpop else (2 if weekly else 17,), np.nan
+            (2 if weekly else 6, 2) if subpop else (2 if weekly else 6,), np.nan
         )
         expected[(0 if weekly else 3, 0) if subpop else (0 if weekly else 3)] = 7
         np.testing.assert_array_equal(args["obs"], expected)
     assert data.aligned_observations["used_in_likelihood"].sum() == 1
     assert data.daily_dates[0] == date(2026, 1, 1)
+    assert data.training_start == date(2026, 1, 4)
+    assert data.training_end == date(2026, 1, 17 if weekly else 6)
     with numpyro.handlers.seed(rng_seed=1), numpyro.handlers.trace() as trace:
         model.sample(population_size=10000, **data.model_kwargs)
     assert trace["counts_obs"]["is_observed"]
@@ -112,26 +112,22 @@ def test_count_arrays(subpop: bool, irregular: bool, weekly: bool) -> None:
     assert data._processes[0].rows[0].value == 7
 
 
-def test_exclusions_duplicates_and_invalid_rows() -> None:
-    """Check all rows before date exclusions and preserve source positions."""
+def test_supplied_periods_duplicates_and_invalid_rows() -> None:
+    """Include every supplied week, preserve source positions, and validate rows."""
     model = make_model(weekly=True)
     data = prepare_model_data(
         model,
         {
             "counts": ObservationData(
-                ["2026-01-03", "2026-01-10", "2026-01-17"], [1, 2, 3]
+                ["2026-01-17", "2026-01-03", "2026-01-10"], [3, 1, 2]
             )
         },
-        training_start="2026-01-06",
-        training_end="2026-01-14",
     )
-    assert data.excluded_observations["reason"].to_list() == [
-        "outside_training_window",
-        "incomplete_count_period",
-        "outside_training_window",
-    ]
-    assert data.excluded_observations["source_row"].to_list() == [0, 1, 2]
-    assert data.aligned_observations["used_in_likelihood"].sum() == 0
+    assert data.training_start == date(2025, 12, 28)
+    assert data.training_end == date(2026, 1, 17)
+    assert data.aligned_observations["source_row"].to_list() == [1, 2, 0]
+    assert data.aligned_observations["used_in_likelihood"].sum() == 3
+    np.testing.assert_array_equal(data.model_kwargs["counts"]["obs"], [1, 2, 3])
     for dates, values in [
         (["2026-01-03"] * 2, [1, 1]),
         (["2026-01-02"], [1]),
@@ -141,39 +137,123 @@ def test_exclusions_duplicates_and_invalid_rows() -> None:
             prepare_model_data(
                 model,
                 {"counts": ObservationData(dates, values)},
-                training_start="2026-01-06",
-                training_end="2026-01-14",
             )
 
 
 @pytest.mark.parametrize("irregular", [False, True])
 def test_empty_and_reporting(irregular: bool) -> None:
-    """Unobserved processes have valid arrays, including zero weekly periods."""
+    """An empty weekly process uses another signal's dates and its own cutoff."""
     model = make_model(weekly=True, irregular=irregular, reporting=True)
+    daily = make_model().observations["counts"]
+    daily.name = "daily"
+    model.observations["daily"] = daily
+    observations = {"daily": ObservationData(["2026-01-05"], [2])}
     with pytest.raises(ValueError, match="reporting_cutoff_date"):
-        prepare_model_data(
-            model, {}, training_start="2026-01-05", training_end="2026-01-05"
-        )
+        prepare_model_data(model, observations)
     supplied = ObservationData([], [], reporting_cutoff_date="2026-01-07")
-    data = prepare_model_data(
-        model,
-        {"counts": supplied},
-        training_start="2026-01-05",
-        training_end="2026-01-05",
-    )
+    observations["counts"] = supplied
+    data = prepare_model_data(model, observations)
     assert data.model_kwargs["counts"]["obs"].shape == (0,)
     assert data.model_kwargs["counts"]["right_truncation_offset"] == 2
-    assert data.excluded_observations.schema["source_row"] == pl.Int64
+    assert data.training_start == data.training_end == date(2026, 1, 5)
     with numpyro.handlers.seed(rng_seed=1):
         model.sample(population_size=1000, **data.model_kwargs)
-    supplied.reporting_cutoff_date = "invalid"
-    with pytest.raises(ValueError, match="reporting_cutoff_date"):
-        prepare_model_data(
-            model,
-            {"counts": supplied},
-            training_start="2026-01-05",
-            training_end="2026-01-05",
-        )
+    for cutoff in ["invalid", "2026-01-04"]:
+        supplied.reporting_cutoff_date = cutoff
+        with pytest.raises(ValueError, match="reporting_cutoff_date"):
+            prepare_model_data(model, observations)
+
+
+@pytest.mark.parametrize(
+    "observations",
+    [
+        {},
+        {"counts": ObservationData([], [])},
+        {"counts": ObservationData([], [], reporting_cutoff_date="2026-01-07")},
+    ],
+)
+def test_no_dated_rows(observations: dict[str, ObservationData]) -> None:
+    """Neither empty processes nor reporting metadata establish training coverage."""
+    with pytest.raises(
+        ValueError, match="dated observation row.*infer training bounds"
+    ):
+        prepare_model_data(make_model(reporting=True), observations)
+
+
+@pytest.mark.parametrize("weekly", [False, True])
+@pytest.mark.parametrize("irregular", [False, True])
+def test_all_missing_counts(weekly: bool, irregular: bool) -> None:
+    """Missing-valued boundary rows define coverage without adding likelihood."""
+    model = make_model(weekly=weekly, irregular=irregular)
+    data = prepare_model_data(
+        model,
+        {"counts": ObservationData(["2026-01-17", "2026-01-10"], [None, np.nan])},
+    )
+    assert data.training_start == date(2026, 1, 4 if weekly else 10)
+    assert data.training_end == date(2026, 1, 17)
+    assert not data.aligned_observations["used_in_likelihood"].any()
+    if irregular:
+        assert data.model_kwargs["counts"]["obs"].shape == (0,)
+    else:
+        assert np.isnan(data.model_kwargs["counts"]["obs"]).all()
+    with numpyro.handlers.seed(rng_seed=1):
+        model.sample(population_size=1000, **data.model_kwargs)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_shared_window_and_partial_week_prediction(reverse: bool) -> None:
+    """Different calendars share full fitting periods and forecast a partial last week."""
+    model = make_model(weekly=True)
+    monday = make_model(weekly=True).observations["counts"]
+    monday.name = "monday"
+    monday.start_dow = 0
+    daily = make_model().observations["counts"]
+    daily.name = "daily"
+    model.observations.update({"monday": monday, "daily": daily})
+    observations = {
+        "counts": ObservationData(["2026-01-10"], [3]),
+        "monday": ObservationData(["2026-01-11"], [4]),
+        "daily": ObservationData(["2026-01-14", "2026-01-06"], [None, 5]),
+    }
+    if reverse:
+        model.observations = dict(reversed(list(model.observations.items())))
+        observations = dict(reversed(list(observations.items())))
+    data = prepare_model_data(model, observations)
+    assert data.training_start == date(2026, 1, 4)
+    assert data.training_end == date(2026, 1, 14)
+    assert data.daily_dates[0] == date(2026, 1, 1)
+    assert data.model_kwargs["n_days_post_init"] == 11
+    assert data.aligned_observations["used_in_likelihood"].sum() == 3
+    np.testing.assert_array_equal(data.model_kwargs["counts"]["obs"], [3])
+    np.testing.assert_array_equal(data.model_kwargs["monday"]["obs"], [4])
+    request = data.for_prediction(end_date="2026-01-17")
+    counts = request.output_rows.filter(
+        (pl.col("observation") == "counts") & (pl.col("quantity") == "observed")
+    )
+    assert counts["period_start"].to_list() == [date(2026, 1, 4), date(2026, 1, 11)]
+    assert counts["period_end"].to_list() == [date(2026, 1, 10), date(2026, 1, 17)]
+    assert request.output_rows.filter(pl.col("observation") == "monday").height == 2
+    model.validate_data(**request.model_kwargs)
+
+
+def test_missing_boundary_values_preserve_coverage() -> None:
+    """Masking endpoint values preserves the window while deleting their rows narrows it."""
+    model = make_model()
+    data = prepare_model_data(
+        model,
+        {
+            "counts": ObservationData(
+                ["2026-03-31", "2026-02-01", "2026-01-01"], [None, 7, np.nan]
+            )
+        },
+    )
+    assert data.training_start == date(2026, 1, 1)
+    assert data.training_end == date(2026, 3, 31)
+    assert data.aligned_observations["used_in_likelihood"].sum() == 1
+    filtered = prepare_model_data(
+        model, {"counts": ObservationData(["2026-02-01"], [7])}
+    )
+    assert filtered.training_start == filtered.training_end == date(2026, 2, 1)
 
 
 @pytest.mark.parametrize("x64,value", [(False, 2**24 + 1), (True, 2**53 + 1)])
@@ -185,8 +265,6 @@ def test_count_precision(x64: bool, value: int) -> None:
             prepare_model_data(
                 model,
                 {"counts": ObservationData(["2026-01-04"], [value])},
-                training_start="2026-01-04",
-                training_end="2026-01-05",
             )
 
 
@@ -200,8 +278,6 @@ def test_duplicate_after_population_resolution() -> None:
                     ["2026-01-04"] * 2, [1, None], subpopulations=[None, "A"]
                 )
             },
-            training_start="2026-01-04",
-            training_end="2026-01-05",
             subpopulations=SubpopulationData([("A", 1.0)]),
         )
 
@@ -250,61 +326,60 @@ def measurement_model() -> MultiSignalModel:
 
 
 def test_measurement_fitting() -> None:
-    """Missing-only and shared sensors retain fixed indices; excluded sensors do not."""
+    """All supplied sensors and dates are retained, including missing-only sensors."""
     model = measurement_model()
     supplied = ObservationData(
         ["2026-01-05", "2026-01-06", "2026-01-11", "2026-01-03"],
         [-0.8, -1.1, None, -0.9],
         subpopulations=["A", "B", "A", "B"],
-        sensors=["Shared", "Shared", "New", "Outside"],
+        sensors=["Shared", "Shared", "New", "Early"],
     )
     data = prepare_model_data(
         model,
         {"measure": supplied},
-        training_start="2026-01-04",
-        training_end="2026-01-17",
         subpopulations=SubpopulationData([("A", 0.4), ("B", 0.6)]),
     )
     args = data.model_kwargs["measure"]
-    assert data.sensor_labels["measure"] == ("New", "Shared")
-    np.testing.assert_array_equal(args["times"], [4, 5])
-    np.testing.assert_array_equal(args["subpop_indices"], [0, 1])
-    np.testing.assert_array_equal(args["sensor_indices"], [1, 1])
-    np.testing.assert_allclose(args["obs"], [-0.8, -1.1])
+    assert data.training_start == date(2026, 1, 3)
+    assert data.training_end == date(2026, 1, 11)
+    assert data.sensor_labels["measure"] == ("Early", "New", "Shared")
+    np.testing.assert_array_equal(args["times"], [3, 5, 6])
+    np.testing.assert_array_equal(args["subpop_indices"], [1, 0, 1])
+    np.testing.assert_array_equal(args["sensor_indices"], [0, 2, 2])
+    np.testing.assert_allclose(args["obs"], [-0.9, -0.8, -1.1])
     with numpyro.handlers.seed(rng_seed=4), numpyro.handlers.trace() as trace:
         model.sample(population_size=1000, **data.model_kwargs)
-    assert trace["measure_obs"]["value"].shape == (2,)
+    assert trace["measure_obs"]["value"].shape == (3,)
     assert (
-        data.aligned_observations.filter(pl.col("observation") == "measure").height == 3
+        data.aligned_observations.filter(pl.col("observation") == "measure").height == 4
     )
     supplied.values = (None,) * 4
     empty = prepare_model_data(
         model,
         {"measure": supplied},
-        training_start="2026-01-04",
-        training_end="2026-01-17",
         subpopulations=data.subpopulations,
     )
     assert empty.model_kwargs["measure"]["obs"].shape == (0,)
-    assert empty.model_kwargs["measure"]["n_sensors"] == 2
+    assert empty.model_kwargs["measure"]["n_sensors"] == 3
+    assert empty.training_start == data.training_start
+    assert empty.training_end == data.training_end
     with numpyro.handlers.seed(rng_seed=4):
         model.sample(population_size=1000, **empty.model_kwargs)
 
 
 def test_measurement_errors() -> None:
-    """Require retained labels and finite execution values, including in float32."""
+    """Require sensor rows and finite execution values, including in float32."""
     model = measurement_model()
     populations = SubpopulationData([("A", 1.0)])
-    for observations in [
+    for measurements in [
         {},
-        {"measure": ObservationData(["2026-01-03"], [None], sensors=["S"])},
+        {"measure": ObservationData([], [])},
     ]:
-        with pytest.raises(ValueError, match="retained row"):
+        observations = {"counts": ObservationData(["2026-01-04"], [1]), **measurements}
+        with pytest.raises(ValueError, match="supplied row"):
             prepare_model_data(
                 model,
                 observations,
-                training_start="2026-01-04",
-                training_end="2026-01-17",
                 subpopulations=populations,
             )
     with (
@@ -314,8 +389,6 @@ def test_measurement_errors() -> None:
         prepare_model_data(
             model,
             {"measure": ObservationData(["2026-01-04"], [1e100], sensors=["S"])},
-            training_start="2026-01-04",
-            training_end="2026-01-17",
             subpopulations=populations,
         )
 
@@ -336,9 +409,9 @@ def test_weekly_calendar_boundaries(
     prepared = prepare_model_data(
         model,
         {"counts": ObservationData(dates, [3, 4])},
-        training_start=start,
-        training_end=end,
     )
+    assert prepared.training_start == date.fromisoformat(start)
+    assert prepared.training_end == date.fromisoformat(end)
     np.testing.assert_array_equal(prepared.model_kwargs["counts"]["obs"], [3, 4])
     request = prepared.for_prediction(end_date=end)
     assert request.output_rows["period_end"].to_list() == [
@@ -347,7 +420,7 @@ def test_weekly_calendar_boundaries(
 
 
 def test_measurement_duplicates_and_required_labels() -> None:
-    """Check sensor and population keys before excluding out-of-window rows."""
+    """Check sensor and population keys on all supplied rows."""
     model = measurement_model()
     populations = SubpopulationData([("A", 0.4), ("B", 0.6)])
     for supplied, message in [
@@ -375,27 +448,23 @@ def test_measurement_duplicates_and_required_labels() -> None:
             prepare_model_data(
                 model,
                 {"measure": supplied},
-                training_start="2026-01-04",
-                training_end="2026-01-05",
                 subpopulations=populations,
             )
 
 
 def test_dense_likelihood_mask() -> None:
-    """Only retained finite values contribute likelihood despite generated grid cells."""
+    """Only supplied finite values contribute likelihood despite generated grid cells."""
     model = make_model()
     data = prepare_model_data(
         model,
         {"counts": ObservationData(["2026-01-04", "2026-01-05"], [0, None])},
-        training_start="2026-01-04",
-        training_end="2026-01-06",
     )
     with numpyro.handlers.seed(rng_seed=5), numpyro.handlers.trace() as trace:
         model.sample(population_size=1000, **data.model_kwargs)
     site = trace["counts_obs"]
     likelihood = np.asarray(site["fn"].log_prob(site["value"]))
     assert likelihood[3] < 0
-    np.testing.assert_array_equal(likelihood[[0, 1, 2, 4, 5]], 0)
+    np.testing.assert_array_equal(likelihood[[0, 1, 2, 4]], 0)
 
 
 def test_unknown_process_and_unneeded_cutoff() -> None:
@@ -405,13 +474,13 @@ def test_unknown_process_and_unneeded_cutoff() -> None:
         prepare_model_data(
             model,
             {"absent": ObservationData([], [])},
-            training_start="2026-01-04",
-            training_end="2026-01-04",
         )
     with pytest.raises(ValueError, match="requires reporting adjustment"):
         prepare_model_data(
             model,
-            {"counts": ObservationData([], [], reporting_cutoff_date="2026-01-05")},
-            training_start="2026-01-04",
-            training_end="2026-01-04",
+            {
+                "counts": ObservationData(
+                    ["2026-01-04"], [1], reporting_cutoff_date="2026-01-05"
+                )
+            },
         )

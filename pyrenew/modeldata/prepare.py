@@ -46,13 +46,6 @@ ALIGNED_SCHEMA = {
     "sensor_index": pl.Int64,
     "used_in_likelihood": pl.Boolean,
 }
-EXCLUDED_SCHEMA = {
-    **_LABEL_SCHEMA,
-    **_PERIOD_SCHEMA,
-    "value": pl.Float64,
-    "source_row": pl.Int64,
-    "reason": pl.String,
-}
 
 
 @dataclass(frozen=True)
@@ -69,7 +62,7 @@ class _Row:
 
 @dataclass(frozen=True)
 class _Process:
-    """Keep the prepared settings and retained rows of one observation process."""
+    """Keep the prepared settings and supplied rows of one observation process."""
 
     name: str
     process: CountObservation | MeasurementObservation
@@ -281,14 +274,76 @@ def _inspection_row(
     }
 
 
+def _observation_rows(
+    name: str,
+    process: CountObservation | MeasurementObservation,
+    data: ObservationData,
+    populations: SubpopulationData | None,
+) -> tuple[_Row, ...]:
+    """Validate observation keys and values and resolve their reporting periods.
+
+    Returns
+    -------
+    tuple[_Row, ...]
+        All supplied rows ordered by date, population, and sensor.
+    """
+    is_count = isinstance(process, CountObservation)
+    period_days = (
+        process.aggregation_period if isinstance(process, CountObservation) else 1
+    )
+    rows: list[_Row] = []
+    seen: dict[tuple[date, int | None, str | None], int] = {}
+    for i, (day, value, label, sensor) in enumerate(
+        zip(data.dates, data.values, data.subpopulations, data.sensors, strict=True)
+    ):
+        context = f"Observation {name!r}, row {i}"
+        _execution_value(value, count=is_count, context=context)
+        population = _population_index(
+            label,
+            process.infection_resolution() == "aggregate",
+            populations,
+            context,
+        )
+        if is_count and sensor is not None:
+            raise ValueError(f"{context}: counts require null sensor labels")
+        if not is_count and sensor is None:
+            raise ValueError(f"{context}: measurements require sensor labels")
+        if isinstance(process, CountObservation) and process.aggregation == "weekly":
+            assert process.start_dow is not None
+            if day.weekday() != (process.start_dow + 6) % 7:
+                raise ValueError(
+                    f"{context}: {day} is not a configured week-ending date"
+                )
+        row = _Row(
+            day - timedelta(days=period_days - 1),
+            day,
+            value,
+            population,
+            sensor,
+            i,
+        )
+        key = (day, population, sensor)
+        if key in seen:
+            raise ValueError(
+                f"{context}: duplicate key {key}; first supplied at row {seen[key]}"
+            )
+        seen[key] = i
+        rows.append(row)
+    return tuple(sorted(rows, key=_row_order))
+
+
 @dataclass
 class ModelData:
-    """Prepared fitting arguments, dates, population labels, and inspection tables.
+    """Prepared fitting arguments, dates, population labels, and aligned observations.
 
     Obtain this object with prepare_model_data(). Unpack model_kwargs into
     model.run(), supplying population_size and sampler settings separately.
-    Inspection tables show eligible rows and rows excluded by date. Changes to
-    public dictionaries or tables do not alter the stored preparation records.
+    training_start and training_end cover all supplied observation periods,
+    including rows with missing values. daily_dates also includes the model's
+    preceding initialization history. aligned_observations shows model positions
+    and likelihood flags; regular count grids include initialization and absent
+    cells. Changes to public dictionaries or tables do not alter the stored
+    preparation records.
     """
 
     model_kwargs: dict[str, object]
@@ -298,7 +353,6 @@ class ModelData:
     subpopulations: SubpopulationData | None
     sensor_labels: dict[str, tuple[str, ...]]
     aligned_observations: pl.DataFrame
-    excluded_observations: pl.DataFrame
     _processes: tuple[_Process, ...] = field(repr=False)
     _n_init: int = field(repr=False)
     _populations: SubpopulationData | None = field(repr=False)
@@ -310,8 +364,9 @@ class ModelData:
         ----------
         end_date
             Final prediction date, on or after training_end. Counts follow their
-            configured calendar. Fitted-period targets are retained supplied rows,
-            including missing-valued rows. Reporting adjustment is disabled.
+            configured calendar. Fitted-period targets are supplied rows,
+            including missing-valued rows. Forecasts extend beyond the inferred
+            training_end. Reporting adjustment is disabled.
 
         Returns
         -------
@@ -327,8 +382,6 @@ def prepare_model_data(
     model: MultiSignalModel,
     observations: Mapping[str, ObservationData],
     *,
-    training_start: DateInput,
-    training_end: DateInput,
     subpopulations: SubpopulationData | None = None,
 ) -> ModelData:
     """Prepare dated observations for fitting a builder-created MultiSignalModel.
@@ -339,12 +392,12 @@ def prepare_model_data(
         Model created by PyrenewBuilder. Its initialization history, observation
         calendars, and population coverage determine array positions.
     observations
-        ObservationData objects keyed by configured process name. Missing count
-        processes are unobserved. Invalid rows and duplicates fail even outside
-        training. Missing values contribute no likelihood.
-    training_start, training_end
-        Inclusive training dates. Weekly rows require the configured ending
-        weekday and their entire period within these bounds.
+        ObservationData objects keyed by configured process name. All supplied
+        rows determine the training window, including rows with missing values.
+        Remove undesired rows before calling this function. Missing count
+        processes are unobserved; measurements require rows establishing sensors.
+        Invalid rows and duplicates raise errors. Missing values contribute no
+        likelihood.
     subpopulations
         Ordered population partition. Required for subpopulation latent models;
         optional with one entry for PopulationInfections.
@@ -352,17 +405,27 @@ def prepare_model_data(
     Returns
     -------
     ModelData
-        Arguments for model.run() and tables describing included and excluded
-        rows. Population size and sampler settings remain caller arguments.
+        Arguments for model.run(), inferred training bounds, and aligned
+        observations. Population size and sampler settings remain caller arguments.
+
+    Raises
+    ------
+    ValueError
+        If no dated rows are supplied across all processes, or observation data
+        fails validation. Dated rows with entirely missing values are allowed.
+
+    Notes
+    -----
+    The inclusive training window runs from the earliest supplied period start
+    to the latest supplied period end across all processes. Daily counts and
+    measurements use their observation date for both bounds. Weekly counts use
+    the configured week-ending date and begin six days earlier. Initialization
+    history is added before training_start using the model's initialization length.
+    Keep dated rows with missing values to preserve coverage when masking data.
+    Use ModelData.for_prediction() to extend predictions beyond training_end.
     """
     if not isinstance(model, MultiSignalModel) or not isinstance(observations, Mapping):
         raise TypeError("Expected a MultiSignalModel and observation mapping")
-    start, end = (
-        _date(training_start, "training_start"),
-        _date(training_end, "training_end"),
-    )
-    if start > end:
-        raise ValueError("training_start must be on or before training_end")
     if subpopulations is not None and not isinstance(subpopulations, SubpopulationData):
         raise TypeError("subpopulations must be SubpopulationData")
     if not isinstance(model.latent, PopulationInfections) and subpopulations is None:
@@ -376,28 +439,13 @@ def prepare_model_data(
     unknown = set(observations) - set(model.observations)
     if unknown:
         raise ValueError(f"Unknown observation names: {sorted(unknown)}")
-    n_init = model.latent.n_initialization_points
-    axis_start = start - timedelta(days=n_init)
-    daily = _daily_dates(axis_start, end)
-    n_populations = 1 if subpopulations is None else len(subpopulations.names)
-    kwargs: dict[str, object] = {
-        "n_days_post_init": (end - start).days + 1,
-        "obs_start_date": start,
-    }
-    if subpopulations is not None:
-        kwargs["subpop_fractions"] = jnp.asarray(subpopulations.fractions)
-    records: list[_Process] = []
-    aligned: list[dict[str, object]] = []
-    excluded: list[dict[str, object]] = []
+    supplied_data: dict[str, ObservationData] = {}
+    supplied_rows: dict[str, tuple[_Row, ...]] = {}
     for name, process in model.observations.items():
         if not isinstance(process, (CountObservation, MeasurementObservation)):
             raise NotImplementedError(
                 f"Observation {name!r}: unsupported observation process"
             )
-        is_count = isinstance(process, CountObservation)
-        period_days = (
-            process.aggregation_period if isinstance(process, CountObservation) else 1
-        )
         supplied = observations.get(name, ObservationData([], []))
         if not isinstance(supplied, ObservationData):
             raise TypeError(f"Observation {name!r}: expected ObservationData")
@@ -411,6 +459,32 @@ def prepare_model_data(
             )
         except (TypeError, ValueError) as error:
             raise type(error)(f"Observation {name!r}: {error}") from error
+        supplied_data[name] = data
+        supplied_rows[name] = _observation_rows(name, process, data, subpopulations)
+    all_rows = [row for rows in supplied_rows.values() for row in rows]
+    if not all_rows:
+        raise ValueError(
+            "At least one dated observation row is required to infer training bounds"
+        )
+    start = min(row.start for row in all_rows)
+    end = max(row.end for row in all_rows)
+    n_init = model.latent.n_initialization_points
+    axis_start = start - timedelta(days=n_init)
+    daily = _daily_dates(axis_start, end)
+    n_populations = 1 if subpopulations is None else len(subpopulations.names)
+    kwargs: dict[str, object] = {
+        "n_days_post_init": (end - start).days + 1,
+        "obs_start_date": start,
+    }
+    if subpopulations is not None:
+        kwargs["subpop_fractions"] = jnp.asarray(subpopulations.fractions)
+    records: list[_Process] = []
+    aligned: list[dict[str, object]] = []
+    for name, process in model.observations.items():
+        assert isinstance(process, (CountObservation, MeasurementObservation))
+        is_count = isinstance(process, CountObservation)
+        data = supplied_data[name]
+        rows = supplied_rows[name]
         cutoff = data.reporting_cutoff_date
         reporting_offset = None
         if (
@@ -435,69 +509,17 @@ def prepare_model_data(
             if isinstance(process, CountObservation)
             else (0, 0)
         )
-        retained: list[_Row] = []
-        rejected: list[tuple[_Row, str]] = []
-        seen: dict[tuple[date, int | None, str | None], int] = {}
-        for i, (day, value, label, sensor) in enumerate(
-            zip(data.dates, data.values, data.subpopulations, data.sensors, strict=True)
-        ):
-            context = f"Observation {name!r}, row {i}"
-            _execution_value(value, count=is_count, context=context)
-            population = _population_index(
-                label,
-                process.infection_resolution() == "aggregate",
-                subpopulations,
-                context,
-            )
-            if is_count and sensor is not None:
-                raise ValueError(f"{context}: counts require null sensor labels")
-            if not is_count and sensor is None:
-                raise ValueError(f"{context}: measurements require sensor labels")
-            if (
-                isinstance(process, CountObservation)
-                and process.aggregation == "weekly"
-            ):
-                assert process.start_dow is not None
-                if day.weekday() != (process.start_dow + 6) % 7:
-                    raise ValueError(
-                        f"{context}: {day} is not a configured week-ending date"
-                    )
-            row = _Row(
-                day - timedelta(days=period_days - 1),
-                day,
-                value,
-                population,
-                sensor,
-                i,
-            )
-            key = (day, population, sensor)
-            if key in seen:
-                raise ValueError(
-                    f"{context}: duplicate key {key}; first supplied at row {seen[key]}"
-                )
-            seen[key] = i
-            reason = (
-                "outside_training_window"
-                if day < start or day > end
-                else "incomplete_count_period"
-                if row.start < start
-                else None
-            )
-            if reason is None:
-                retained.append(row)
-            else:
-                rejected.append((row, reason))
-        if not is_count and not retained:
+        if not is_count and not rows:
             raise ValueError(
-                f"Observation {name!r}: measurements require at least one retained row establishing sensors"
+                f"Observation {name!r}: measurements require at least one supplied row establishing sensors"
             )
         sensor_labels = tuple(
-            sorted({row.sensor for row in retained if row.sensor is not None})
+            sorted({row.sensor for row in rows if row.sensor is not None})
         )
         record = _Process(
             name,
             process,
-            tuple(sorted(retained, key=_row_order)),
+            rows,
             offset,
             n_populations,
             reporting_offset,
@@ -539,18 +561,6 @@ def prepare_model_data(
                 _inspection_row(row, record, subpopulations, axis_start)
                 for row in record.rows
             )
-        for row, reason in rejected:
-            inspected = _inspection_row(row, record, subpopulations, axis_start)
-            excluded.append(
-                {
-                    **{
-                        key: inspected[key]
-                        for key in EXCLUDED_SCHEMA
-                        if key != "reason"
-                    },
-                    "reason": reason,
-                }
-            )
     model.validate_data(**kwargs)
     return ModelData(
         kwargs,
@@ -560,7 +570,6 @@ def prepare_model_data(
         subpopulations,
         {r.name: r.sensor_labels for r in records},
         pl.DataFrame(aligned, schema=ALIGNED_SCHEMA),
-        pl.DataFrame(excluded, schema=EXCLUDED_SCHEMA),
         tuple(records),
         n_init,
         subpopulations,

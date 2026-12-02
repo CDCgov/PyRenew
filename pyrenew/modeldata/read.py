@@ -27,6 +27,8 @@ def read_observations_from_frame(frame: pl.DataFrame) -> dict[str, ObservationDa
     dict[str, ObservationData]
         Processes in first-appearance order, retaining input row order within
         each process. Reporting cutoffs are unset and may be assigned afterward.
+        Rows with missing values are preserved and contribute to the training
+        coverage inferred by prepare_model_data().
     """
     if not isinstance(frame, pl.DataFrame):
         raise TypeError("frame must be a Polars DataFrame")
@@ -98,6 +100,7 @@ def read_observations_from_file(path: str | Path) -> dict[str, ObservationData]:
     dict[str, ObservationData]
         Dated observations with reporting cutoffs unset. File-access exceptions
         are preserved; invalid rows identify the process and file row.
+        Rows with missing values are preserved for training coverage.
     """
     if not isinstance(path, (str, Path)):
         raise TypeError("path must be a string or pathlib.Path")

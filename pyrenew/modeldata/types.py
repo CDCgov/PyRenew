@@ -214,6 +214,8 @@ class ObservationData:
     dates
         One-dimensional dates, datetimes, NumPy dates, or YYYY-MM-DD strings.
         Timestamps retain their calendar date without timezone conversion.
+        All dated rows, including rows with missing values, determine the training
+        window in prepare_model_data(). Weekly count dates label period ends.
     values
         One-dimensional integers, floats, or missing values (None or NaN).
         Zero is observed; booleans, complex values, and infinities are rejected.
@@ -228,8 +230,11 @@ class ObservationData:
 
     Notes
     -----
-    Collections are copied to tuples and must have matching lengths. Empty input
-    is valid. Process-specific value and label checks occur during preparation.
+    Collections are copied to tuples and must have matching lengths. An empty
+    ObservationData is valid, but prepare_model_data() requires at least one
+    dated row across all processes to infer training bounds. Each measurement
+    process also requires rows establishing its sensors. Process-specific value
+    and label checks occur during preparation.
     """
 
     dates: tuple[date, ...]

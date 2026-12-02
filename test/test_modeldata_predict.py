@@ -22,8 +22,6 @@ def test_count_requests(irregular: bool, subpop: bool) -> None:
                 ["2026-01-10"], [None], subpopulations=["A"] if subpop else None
             )
         },
-        training_start="2026-01-04",
-        training_end="2026-01-14",
         subpopulations=SubpopulationData([("B", 0.6), ("A", 0.4)]) if subpop else None,
     )
     request = data.for_prediction(end_date="2026-01-24")
@@ -42,9 +40,9 @@ def test_count_requests(irregular: bool, subpop: bool) -> None:
             [9] + [day for day in [16, 23] for _ in range(2 if subpop else 1)],
         )
     assert data.for_prediction(end_date="2026-01-16").output_rows.height == 2
-    assert data.for_prediction(end_date="2026-01-14").output_rows.height == 2
+    assert data.for_prediction(end_date="2026-01-10").output_rows.height == 2
     with pytest.raises(ValueError):
-        data.for_prediction(end_date="2026-01-13")
+        data.for_prediction(end_date="2026-01-09")
 
 
 def test_request_snapshots_and_reporting() -> None:
@@ -56,8 +54,6 @@ def test_request_snapshots_and_reporting() -> None:
     data = prepare_model_data(
         model,
         {"counts": supplied},
-        training_start="2026-01-04",
-        training_end="2026-01-05",
     )
     first = data.for_prediction(end_date="2026-01-06")
     assert first.model_kwargs["counts"]["right_truncation_offset"] is None
@@ -66,8 +62,8 @@ def test_request_snapshots_and_reporting() -> None:
     data.model_kwargs["obs_start_date"] = date(2000, 1, 1)
     data.sensor_labels.clear()
     second = data.for_prediction(end_date="2026-01-07")
-    assert first.output_rows.height == 4
-    assert second.output_rows.height == 6
+    assert first.output_rows.height == 6
+    assert second.output_rows.height == 8
     assert first.model_kwargs["n_days_post_init"] == 3
     assert second.model_kwargs["obs_start_date"] == date(2026, 1, 4)
 
@@ -86,8 +82,6 @@ def test_fabricated_count_samples(subpop: bool, irregular: bool) -> None:
                 subpopulations=["A", "B"] if subpop else None,
             )
         },
-        training_start="2026-01-04",
-        training_end="2026-01-05",
         subpopulations=SubpopulationData([("B", 0.6), ("A", 0.4)]) if subpop else None,
     )
     request = data.for_prediction(end_date="2026-01-06")
@@ -141,8 +135,6 @@ def test_output_errors_empty_and_zero_draws() -> None:
     data = prepare_model_data(
         model,
         {"counts": ObservationData(["2026-01-04"], [None])},
-        training_start="2026-01-04",
-        training_end="2026-01-04",
     )
     request = data.for_prediction(end_date="2026-01-04")
     arrays = {
@@ -163,12 +155,6 @@ def test_output_errors_empty_and_zero_draws() -> None:
         request.to_frame({})
     empty = request.to_frame({key: value[:0] for key, value in arrays.items()})
     assert empty.height == 0 and empty.schema["draw"] == pl.Int64
-    no_targets = prepare_model_data(
-        model, {}, training_start="2026-01-04", training_end="2026-01-04"
-    ).for_prediction(end_date="2026-01-04")
-    assert no_targets.to_frame(arrays).schema == empty.schema
-    with pytest.raises(ValueError, match="Missing"):
-        no_targets.to_frame({})
 
 
 def test_measurement_requests_and_samples() -> None:
@@ -180,14 +166,12 @@ def test_measurement_requests_and_samples() -> None:
         model,
         {
             "measure": ObservationData(
-                ["2026-01-04", "2026-01-04", "2026-01-05", "2026-01-03"],
-                [-1.0, None, -0.5, 1.0],
-                subpopulations=["A", "A", "B", "B"],
-                sensors=["Shared", "New", "Shared", "Excluded"],
+                ["2026-01-04", "2026-01-04", "2026-01-05"],
+                [-1.0, None, -0.5],
+                subpopulations=["A", "A", "B"],
+                sensors=["Shared", "New", "Shared"],
             )
         },
-        training_start="2026-01-04",
-        training_end="2026-01-05",
         subpopulations=SubpopulationData([("A", 0.4), ("B", 0.6)]),
     )
     request = data.for_prediction(end_date="2026-01-06")
