@@ -605,25 +605,104 @@ class TestBaseObservationProcessValidation:
 class TestRightTruncation:
     """Test right-truncation adjustment in count observation processes."""
 
-    def test_negative_offset_rejected_before_sampling(
-        self, simple_delay_pmf: jnp.ndarray
+    @pytest.mark.parametrize("noise_type", [PoissonNoise, NegativeBinomialNoise])
+    @pytest.mark.parametrize("delay_length", [1, 2])
+    def test_masked_post_cutoff_likelihood_and_gradients(
+        self,
+        noise_type: type[PoissonNoise] | type[NegativeBinomialNoise],
+        delay_length: int,
     ) -> None:
-        """Reject a reporting cutoff before the timeline ends during validation."""
-        process = PopulationCounts(
-            name="test",
-            ascertainment_rate_rv=DeterministicVariable("ihr", 1.0),
-            delay_distribution_rv=DeterministicPMF("delay", simple_delay_pmf),
-            noise=PoissonNoise(),
-            right_truncation_rv=DeterministicPMF("rt_delay", jnp.array([0.5, 0.5])),
-        )
+        """Masked cutoff and initialization days leave finite, correct gradients."""
+        infections = jnp.array([100.0, 200.0, 300.0, 400.0])
+        delay_pmf = jnp.ones(delay_length) / delay_length
+        obs = jnp.array([4.0, 2.0, jnp.nan, jnp.nan])
+        if delay_length == 2:
+            obs = obs.at[0].set(jnp.nan)
 
-        with pytest.raises(ValueError, match="right_truncation_offset"):
-            process.validate_data(
-                n_total=3,
-                n_subpops=1,
-                obs=jnp.array([100.0, 50.0, jnp.nan]),
-                right_truncation_offset=-1,
+        def model(
+            reporting_pmf: jnp.ndarray,
+            ascertainment: jnp.ndarray,
+            concentration: jnp.ndarray,
+        ) -> None:
+            """Condition counts on observations before the reporting cutoff."""
+            noise = (
+                PoissonNoise()
+                if noise_type is PoissonNoise
+                else NegativeBinomialNoise(
+                    DeterministicVariable("concentration", concentration)
+                )
             )
+            process = PopulationCounts(
+                name="test",
+                ascertainment_rate_rv=DeterministicVariable("ihr", ascertainment),
+                delay_distribution_rv=DeterministicPMF("delay", delay_pmf),
+                noise=noise,
+                right_truncation_rv=DeterministicVariable("rt_delay", reporting_pmf),
+            )
+            process.sample(infections=infections, obs=obs, right_truncation_offset=-2)
+
+        def log_p(
+            reporting_pmf: jnp.ndarray,
+            ascertainment: jnp.ndarray,
+            concentration: jnp.ndarray,
+        ) -> jnp.ndarray:
+            """Return the likelihood on the full four-day model axis.
+
+            Returns
+            -------
+            jnp.ndarray
+                Scalar log-likelihood.
+            """
+            value, _ = log_density(
+                model, (reporting_pmf, ascertainment, concentration), {}, params={}
+            )
+            return value
+
+        def reference_log_p(
+            reporting_pmf: jnp.ndarray,
+            ascertainment: jnp.ndarray,
+            concentration: jnp.ndarray,
+        ) -> jnp.ndarray:
+            """Score only observed days, with no masking or NaN initialization.
+
+            Returns
+            -------
+            jnp.ndarray
+                Scalar log-likelihood for the observed days.
+            """
+            if delay_length == 1:
+                means = ascertainment * jnp.array(
+                    [100.0 * reporting_pmf[:2].sum(), 200.0 * reporting_pmf[0]]
+                )
+            else:
+                means = ascertainment * jnp.array([150.0 * reporting_pmf[0]])
+            distribution = (
+                dist.Poisson(means)
+                if noise_type is PoissonNoise
+                else dist.NegativeBinomial2(means, concentration)
+            )
+            return distribution.log_prob(obs[delay_length - 1 : 2]).sum()
+
+        parameters = (jnp.array([0.2, 0.3, 0.5]), jnp.array(0.1), jnp.array(10.0))
+        value, trace = log_density(model, parameters, {}, params={})
+        expected_prediction = jnp.array(
+            [5.0, 4.0, 0.0, 0.0] if delay_length == 1 else [jnp.nan, 3.0, 0.0, 0.0]
+        )
+        assert jnp.allclose(
+            trace["test_predicted"]["value"], expected_prediction, equal_nan=True
+        )
+        site = trace["test_obs"]
+        log_probs = site["fn"].log_prob(site["value"])
+        assert jnp.all(jnp.isfinite(log_probs))
+        assert jnp.all(log_probs[2:] == 0.0)
+        assert jnp.isfinite(value)
+        assert jnp.allclose(value, reference_log_p(*parameters))
+
+        gradients = jax.grad(log_p, argnums=(0, 1, 2))(*parameters)
+        expected_gradients = jax.grad(reference_log_p, argnums=(0, 1, 2))(*parameters)
+        for gradient, expected in zip(gradients, expected_gradients, strict=True):
+            assert jnp.all(jnp.isfinite(gradient))
+            assert jnp.allclose(gradient, expected)
 
     def test_no_truncation_rv_unchanged(self, simple_delay_pmf):
         """Test that right_truncation_rv=None produces unchanged behavior."""
