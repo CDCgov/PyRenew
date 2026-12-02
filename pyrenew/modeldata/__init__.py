@@ -1,7 +1,7 @@
 """Prepare dated observations and label predictions from builder-created models.
 
-See prepare_model_data() for training-window rules. Use ModelData.for_prediction()
-to prepare predictions and forecasts.
+See ``prepare_model_data()`` for training-window rules. Use
+``ModelData.for_prediction()`` to prepare predictions and forecasts.
 """
 
 from pyrenew.modeldata.predict import PredictionData

@@ -48,14 +48,14 @@ class _Selection:
 
 @dataclass
 class PredictionData:
-    """Arguments and labeled targets for model.posterior_predictive().
+    """Arguments and labeled targets for ``model.posterior_predictive()``.
 
-    Obtain this object with ModelData.for_prediction(). Pass return_sites through
-    numpyro_predictive_args and unpack model_kwargs into posterior_predictive(),
-    supplying the same population size used for fitting. output_rows lists the
-    requested dates and quantities before sampling. training_start and training_end
-    retain the fitting bounds (see prepare_model_data()); end_date is the prediction
-    endpoint.
+    Obtain this object with ``ModelData.for_prediction()``. Pass ``return_sites``
+    through ``numpyro_predictive_args`` and unpack ``model_kwargs`` into
+    ``posterior_predictive()``, supplying the same population size used for fitting.
+    ``output_rows`` lists the requested dates and quantities before sampling.
+    ``training_start`` and ``training_end`` retain the fitting bounds (see
+    ``prepare_model_data()``); ``end_date`` is the prediction endpoint.
     """
 
     model_kwargs: dict[str, object]
@@ -85,10 +85,11 @@ class PredictionData:
         Returns
         -------
         polars.DataFrame
-            Draw, observation, population, subpopulation, sensor, quantity,
-            period_start, period_end, and value columns. Rows follow draw, process,
-            date, population, quantity, and sensor order. Empty results retain
-            the same schema. Fitted-period observations are predictive samples.
+            ``draw``, ``observation``, ``population``, ``subpopulation``, ``sensor``,
+            ``quantity``, ``period_start``, ``period_end``, and ``value`` columns.
+            Rows follow draw, process, date, population, quantity, and sensor order.
+            Empty results retain the same schema. Fitted-period observations are
+            predictive samples.
         """
         arrays = {}
         n_draws = None

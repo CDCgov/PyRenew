@@ -17,16 +17,18 @@ def read_observations_from_frame(frame: pl.DataFrame) -> dict[str, ObservationDa
     Parameters
     ----------
     frame
-        Table with observation, date, and value columns and optional subpopulation
-        and sensor columns. Additional columns are rejected. Values must be numeric
-        or missing; labels must be strings. Dates follow ObservationData rules.
+        Table with ``observation``, ``date``, and ``value`` columns and optional
+        ``subpopulation`` and ``sensor`` columns. Additional columns are rejected.
+        Values must be numeric or missing; labels must be strings. Dates follow
+        ``ObservationData`` rules.
 
     Returns
     -------
     dict[str, ObservationData]
         Processes in first-appearance order, retaining input row order within
-        each process. Reporting cutoffs are unset; set them with dataclasses.replace().
-        See prepare_model_data() for training-window rules.
+        each process. Reporting cutoffs are unset; set them with
+        ``dataclasses.replace()``. See ``prepare_model_data()`` for training-window
+        rules.
     """
     if not isinstance(frame, pl.DataFrame):
         raise TypeError("frame must be a Polars DataFrame")
@@ -59,12 +61,12 @@ def read_observations_from_frame(frame: pl.DataFrame) -> dict[str, ObservationDa
 
 
 def _csv_value(value: str | None) -> int | float | None:
-    """Parse CSV numbers without rounding integer values through a float.
+    """Parse CSV numbers without rounding integer values through a ``float``.
 
     Returns
     -------
     int | float | None
-        Parsed number, or None for a missing value.
+        Parsed number, or ``None`` for a missing value.
     """
     if value is None or value in ("", "NA"):
         return None
@@ -87,16 +89,17 @@ def read_observations_from_file(path: str | Path) -> dict[str, ObservationData]:
     Parameters
     ----------
     path
-        Local path ending in .csv or .parquet (case insensitive). CSV labels retain
-        leading zeros and literal NA. Empty optional labels are null. Empty, NA,
-        and NaN value fields are missing. Other columns follow the frame reader.
+        Local path ending in ``.csv`` or ``.parquet`` (case insensitive). CSV labels
+        retain leading zeros and literal ``NA``. Empty optional labels are null.
+        Empty, ``NA``, and ``NaN`` value fields are missing. Other columns follow
+        the frame reader.
 
     Returns
     -------
     dict[str, ObservationData]
         Dated observations with reporting cutoffs unset. File-access exceptions
         are preserved; invalid rows identify the process and file row.
-        See prepare_model_data() for training-window rules.
+        See ``prepare_model_data()`` for training-window rules.
     """
     if not isinstance(path, (str, Path)):
         raise TypeError("path must be a string or pathlib.Path")

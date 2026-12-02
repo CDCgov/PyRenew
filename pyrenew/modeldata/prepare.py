@@ -79,7 +79,7 @@ def _daily_dates(start: date, end: date) -> tuple[date, ...]:
     Returns
     -------
     tuple[date, ...]
-        Every date from start through end, inclusive.
+        Every date from ``start`` through ``end``, inclusive.
     """
     return tuple(start + timedelta(days=i) for i in range((end - start).days + 1))
 
@@ -115,7 +115,7 @@ def _population_index(
     Returns
     -------
     int | None
-        Selected model position, or None for whole-population counts.
+        Selected model position, or ``None`` for whole-population counts.
     """
     if aggregate or indices is None:
         if label is not None:
@@ -372,13 +372,13 @@ def _observation_rows(
 class ModelData:
     """Prepared fitting arguments, dates, population labels, and aligned observations.
 
-    Obtain this object with prepare_model_data(). Unpack model_kwargs into
-    model.run(), supplying population_size and sampler settings separately.
-    See prepare_model_data() for training_start and training_end. daily_dates
-    also includes initialization history. aligned_observations shows model positions
-    and likelihood flags; regular count grids include initialization and absent
-    cells. Changes to public dictionaries or tables do not alter the stored
-    preparation records.
+    Obtain this object with ``prepare_model_data()``. Unpack ``model_kwargs`` into
+    ``model.run()``, supplying ``population_size`` and sampler settings separately.
+    See ``prepare_model_data()`` for ``training_start`` and ``training_end``.
+    ``daily_dates`` also includes initialization history. ``aligned_observations``
+    shows model positions and likelihood flags; regular count grids include
+    initialization and absent cells. Changes to public dictionaries or tables do
+    not alter the stored preparation records.
     """
 
     model_kwargs: dict[str, object]
@@ -398,10 +398,10 @@ class ModelData:
         Parameters
         ----------
         end_date
-            Final prediction date, on or after training_end. Counts follow their
+            Final prediction date, on or after ``training_end``. Counts follow their
             configured calendar. Fitted-period targets are supplied rows,
             including missing-valued rows. Forecasts extend beyond the inferred
-            training_end. Reporting adjustment is disabled.
+            ``training_end``. Reporting adjustment is disabled.
 
         Returns
         -------
@@ -419,25 +419,25 @@ def prepare_model_data(
     *,
     subpopulations: SubpopulationData | None = None,
 ) -> ModelData:
-    """Prepare dated observations for fitting a builder-created MultiSignalModel.
+    """Prepare dated observations for fitting a builder-created ``MultiSignalModel``.
 
     Parameters
     ----------
     model
-        Model created by PyrenewBuilder. Its initialization history, observation
+        Model created by ``PyrenewBuilder``. Its initialization history, observation
         calendars, and population coverage determine array positions.
     observations
-        ObservationData objects keyed by configured process name. Missing count
+        ``ObservationData`` objects keyed by configured process name. Missing count
         processes are unobserved; measurements require rows establishing sensors.
         Invalid rows and duplicates raise errors.
     subpopulations
         Ordered population partition. Required for subpopulation latent models;
-        optional with one entry for PopulationInfections.
+        optional with one entry for ``PopulationInfections``.
 
     Returns
     -------
     ModelData
-        Arguments for model.run(), inferred training bounds, and aligned
+        Arguments for ``model.run()``, inferred training bounds, and aligned
         observations. Population size and sampler settings remain caller arguments.
 
     Raises
@@ -454,7 +454,7 @@ def prepare_model_data(
 
     Rows with missing values contribute no likelihood but still determine these
     bounds. Keep them when masking values; remove rows before preparation to
-    exclude their periods. Initialization history is added before training_start
+    exclude their periods. Initialization history is added before ``training_start``
     using the model's initialization length.
     """
     if not isinstance(model, MultiSignalModel) or not isinstance(observations, Mapping):

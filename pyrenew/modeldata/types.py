@@ -60,7 +60,7 @@ def _collection(values: object) -> tuple[object, ...]:
 
 
 def _date(value: object) -> date:
-    """Convert a supported date to datetime.date, retaining its calendar date.
+    """Convert a supported date to ``datetime.date``, retaining its calendar date.
 
     Returns
     -------
@@ -85,12 +85,12 @@ def _date(value: object) -> date:
 
 
 def _value(value: object) -> NumericValue:
-    """Preserve integers and finite real values, representing missing values as None.
+    """Preserve integers and finite real values, representing missing values as ``None``.
 
     Returns
     -------
     NumericValue
-        Supplied numeric value, or None for a missing value.
+        Supplied numeric value, or ``None`` for a missing value.
     """
     if value is None:
         return None
@@ -114,7 +114,7 @@ def _label(value: object, *, optional: bool = True) -> str | None:
     Returns
     -------
     str | None
-        Validated label with its spelling preserved, or None.
+        Validated label with its spelling preserved, or ``None``.
     """
     if value is None and optional:
         return None
@@ -169,7 +169,7 @@ class SubpopulationData:
         summing to one. Ordering and zero fractions are preserved.
     name
         Whole-population label. Defaults to the sole entry's name for a single
-        entry, otherwise None. For multiple entries it must be distinct from them.
+        entry, otherwise ``None``. For multiple entries it must be distinct from them.
     """
 
     subpopulations: tuple[tuple[str, float], ...]
@@ -241,7 +241,7 @@ class SubpopulationData:
         return tuple(fraction for _, fraction in self.subpopulations)
 
     def index(self, name: str) -> int:
-        """Return a subpopulation's model index; raise ValueError if unknown.
+        """Return a subpopulation's model index; raise ``ValueError`` if unknown.
 
         Returns
         -------
@@ -258,11 +258,11 @@ class ObservationData:
     Parameters
     ----------
     dates
-        One-dimensional dates, datetimes, NumPy dates, or YYYY-MM-DD strings.
+        One-dimensional dates, datetimes, NumPy dates, or ``YYYY-MM-DD`` strings.
         Timestamps retain their calendar date without timezone conversion.
         Weekly count dates label period ends.
     values
-        One-dimensional integers, floats, or missing values (None or NaN).
+        One-dimensional integers, floats, or missing values (``None`` or ``NaN``).
         Zero is observed; booleans, complex values, and infinities are rejected.
     subpopulations
         Optional string labels, one per row. Null labels are permitted.
@@ -271,15 +271,15 @@ class ObservationData:
         during preparation, including on rows with missing values.
     reporting_cutoff_date
         Last reporting date represented by the input. Required for reporting-adjusted
-        counts. Use dataclasses.replace(data, reporting_cutoff_date=...) to set
+        counts. Use ``dataclasses.replace(data, reporting_cutoff_date=...)`` to set
         it after reading.
 
     Notes
     -----
-    Instances are immutable. Use dataclasses.replace() to change values or metadata;
-    replacements are validated just like new inputs. Collections are copied to
-    tuples and must have matching lengths. Empty inputs are allowed. See
-    prepare_model_data() for training-window and process-specific requirements.
+    Instances are immutable. Use ``dataclasses.replace()`` to change values or
+    metadata; replacements are validated just like new inputs. Collections are
+    copied to tuples and must have matching lengths. Empty inputs are allowed. See
+    ``prepare_model_data()`` for training-window and process-specific requirements.
     """
 
     dates: tuple[date, ...]
@@ -298,7 +298,7 @@ class ObservationData:
         reporting_cutoff_date: DateInput | None = None,
         _row_indices: Sequence[int] | None = None,
     ) -> None:
-        """Copy rows, convert dates, and represent missing values as None."""
+        """Copy rows, convert dates, and represent missing values as ``None``."""
         object.__setattr__(
             self,
             "dates",
