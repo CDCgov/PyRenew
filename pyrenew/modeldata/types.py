@@ -22,7 +22,7 @@ type NumericValue = int | float | None
 
 
 class CountArguments(TypedDict, total=False):
-    """Execution arrays and reporting metadata for a count process."""
+    """Defines the inputs passed to a count observation process."""
 
     obs: jax.Array | None
     period_end_times: jax.Array
@@ -31,7 +31,7 @@ class CountArguments(TypedDict, total=False):
 
 
 class MeasurementArguments(TypedDict):
-    """Sparse execution arrays with a fixed number of sensor parameters."""
+    """Defines the inputs passed to a measurement observation process."""
 
     obs: jax.Array | None
     times: jax.Array
@@ -160,7 +160,9 @@ def _convert_rows[T](
 
 @dataclass(frozen=True, init=False)
 class SubpopulationData:
-    """Describe an ordered population partition and optional whole-population name.
+    """Defines the subpopulations and their shares of the total population.
+
+    Their order determines their positions in model arrays.
 
     Parameters
     ----------
@@ -253,7 +255,10 @@ class SubpopulationData:
 
 @dataclass(frozen=True, init=False)
 class ObservationData:
-    """Hold dated values and optional population and sensor labels for one process.
+    """Stores dated observations for one data source.
+
+    Examples include hospital admissions or wastewater measurements.
+    Observations can include subpopulation and sensor labels.
 
     Parameters
     ----------

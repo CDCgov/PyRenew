@@ -39,7 +39,7 @@ FRAME_SCHEMA = {"draw": pl.Int64, **OUTPUT_SCHEMA, "value": pl.Float64}
 
 @dataclass(frozen=True)
 class _Selection:
-    """Identify one output row's predictive site and event-array position."""
+    """Identifies the value to extract from each predictive sample for one output row."""
 
     site: str
     indices: tuple[int, ...]
@@ -48,7 +48,9 @@ class _Selection:
 
 @dataclass
 class PredictionData:
-    """Arguments and labeled targets for ``model.posterior_predictive()``.
+    """Specifies which dates and quantities to predict.
+
+    Adds dates, population names, and sensor labels to the resulting samples.
 
     Obtain this object with ``ModelData.for_prediction()``. Pass ``return_sites``
     through ``numpyro_predictive_args`` and unpack ``model_kwargs`` into

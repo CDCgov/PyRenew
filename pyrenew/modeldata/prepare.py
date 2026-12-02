@@ -49,7 +49,7 @@ ALIGNED_SCHEMA = {
 
 @dataclass(frozen=True)
 class _Row:
-    """Retain a supplied date, value, labels, and resolved model positions."""
+    """Represents one observation's reporting period, value, and population and sensor assignments."""
 
     start: date
     end: date
@@ -61,7 +61,7 @@ class _Row:
 
 @dataclass(frozen=True)
 class _Process:
-    """Keep the prepared settings and supplied rows of one observation process."""
+    """Groups the observations and settings needed to prepare inputs for one observation process."""
 
     name: str
     process: CountObservation | MeasurementObservation
@@ -370,7 +370,9 @@ def _observation_rows(
 
 @dataclass
 class ModelData:
-    """Prepared fitting arguments, dates, population labels, and aligned observations.
+    """Provides the inputs needed to fit a model to dated observations.
+
+    Lets users inspect how observations match the model's dates and subpopulations.
 
     Obtain this object with ``prepare_model_data()``. Unpack ``model_kwargs`` into
     ``model.run()``, supplying ``population_size`` and sampler settings separately.
