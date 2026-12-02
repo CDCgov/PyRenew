@@ -1,5 +1,6 @@
 """Dated fitting arrays checked against independently calculated positions."""
 
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import date
 
@@ -10,8 +11,8 @@ import polars as pl
 import pytest
 from numpy import nan
 
+from pyrenew.model import MultiSignalModel
 from pyrenew.modeldata import ObservationData, SubpopulationData, prepare_model_data
-from test.modeldata_helpers import make_model, measurement_model
 
 
 @pytest.mark.parametrize(
@@ -45,6 +46,7 @@ from test.modeldata_helpers import make_model, measurement_model
     ],
 )
 def test_count_arrays(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
     subpop: bool,
     irregular: bool,
     weekly: bool,
@@ -55,7 +57,7 @@ def test_count_arrays(
     """Place observed and missing rows on each dense or sparse count grid."""
     days = ["2026-01-17", "2026-01-10"] if weekly else ["2026-01-06", "2026-01-04"]
     data = prepare_model_data(
-        make_model(subpop=subpop, weekly=weekly, irregular=irregular),
+        modeldata_model_factory(subpop=subpop, weekly=weekly, irregular=irregular),
         {
             "counts": ObservationData(
                 days, [None, 7], subpopulations=["A", "B"] if subpop else None
@@ -77,9 +79,14 @@ def test_count_arrays(
 @pytest.mark.parametrize(
     "subpop,weekly,irregular", [(False, False, False), (True, True, True)]
 )
-def test_count_execution(subpop: bool, weekly: bool, irregular: bool) -> None:
+def test_count_execution(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+    subpop: bool,
+    weekly: bool,
+    irregular: bool,
+) -> None:
     """Prepared dense population and sparse subpopulation counts condition the model."""
-    model = make_model(subpop=subpop, weekly=weekly, irregular=irregular)
+    model = modeldata_model_factory(subpop=subpop, weekly=weekly, irregular=irregular)
     data = prepare_model_data(
         model,
         {
@@ -94,9 +101,11 @@ def test_count_execution(subpop: bool, weekly: bool, irregular: bool) -> None:
     assert trace["counts_obs"]["is_observed"]
 
 
-def test_supplied_periods_duplicates_and_invalid_rows() -> None:
+def test_supplied_periods_duplicates_and_invalid_rows(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+) -> None:
     """Include every supplied week, preserve source positions, and validate rows."""
-    model = make_model(weekly=True)
+    model = modeldata_model_factory(weekly=True)
     data = prepare_model_data(
         model,
         {
@@ -123,10 +132,12 @@ def test_supplied_periods_duplicates_and_invalid_rows() -> None:
 
 
 @pytest.mark.parametrize("irregular", [False, True])
-def test_empty_and_reporting(irregular: bool) -> None:
+def test_empty_and_reporting(
+    modeldata_model_factory: Callable[..., MultiSignalModel], irregular: bool
+) -> None:
     """An empty weekly process uses another signal's dates and its own cutoff."""
-    model = make_model(weekly=True, irregular=irregular, reporting=True)
-    daily = make_model().observations["counts"]
+    model = modeldata_model_factory(weekly=True, irregular=irregular, reporting=True)
+    daily = modeldata_model_factory().observations["counts"]
     daily.name = "daily"
     model.observations["daily"] = daily
     observations = {"daily": ObservationData(["2026-01-05"], [2])}
@@ -153,19 +164,26 @@ def test_empty_and_reporting(irregular: bool) -> None:
         {"counts": ObservationData([], [], reporting_cutoff_date="2026-01-07")},
     ],
 )
-def test_no_dated_rows(observations: dict[str, ObservationData]) -> None:
+def test_no_dated_rows(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+    observations: dict[str, ObservationData],
+) -> None:
     """Neither empty processes nor reporting metadata establish training coverage."""
     with pytest.raises(
         ValueError, match="dated observation row.*infer training bounds"
     ):
-        prepare_model_data(make_model(reporting=True), observations)
+        prepare_model_data(modeldata_model_factory(reporting=True), observations)
 
 
 @pytest.mark.parametrize("weekly", [False, True])
 @pytest.mark.parametrize("irregular", [False, True])
-def test_all_missing_counts(weekly: bool, irregular: bool) -> None:
+def test_all_missing_counts(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+    weekly: bool,
+    irregular: bool,
+) -> None:
     """Missing-valued boundary rows define coverage without adding likelihood."""
-    model = make_model(weekly=weekly, irregular=irregular)
+    model = modeldata_model_factory(weekly=weekly, irregular=irregular)
     data = prepare_model_data(
         model,
         {"counts": ObservationData(["2026-01-17", "2026-01-10"], [None, np.nan])},
@@ -182,13 +200,15 @@ def test_all_missing_counts(weekly: bool, irregular: bool) -> None:
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_shared_window_and_partial_week_prediction(reverse: bool) -> None:
+def test_shared_window_and_partial_week_prediction(
+    modeldata_model_factory: Callable[..., MultiSignalModel], reverse: bool
+) -> None:
     """Different calendars share full fitting periods and forecast a partial last week."""
-    model = make_model(weekly=True)
-    monday = make_model(weekly=True).observations["counts"]
+    model = modeldata_model_factory(weekly=True)
+    monday = modeldata_model_factory(weekly=True).observations["counts"]
     monday.name = "monday"
     monday.start_dow = 0
-    daily = make_model().observations["counts"]
+    daily = modeldata_model_factory().observations["counts"]
     daily.name = "daily"
     model.observations.update({"monday": monday, "daily": daily})
     observations = {
@@ -217,9 +237,11 @@ def test_shared_window_and_partial_week_prediction(reverse: bool) -> None:
     model.validate_data(**request.model_kwargs)
 
 
-def test_missing_boundary_values_preserve_coverage() -> None:
+def test_missing_boundary_values_preserve_coverage(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+) -> None:
     """Masking endpoint values preserves the window while deleting their rows narrows it."""
-    model = make_model()
+    model = modeldata_model_factory()
     data = prepare_model_data(
         model,
         {
@@ -238,10 +260,12 @@ def test_missing_boundary_values_preserve_coverage() -> None:
 
 
 @pytest.mark.parametrize("x64,value", [(False, 2**24 + 1), (True, 2**53 + 1)])
-def test_count_precision(x64: bool, value: int) -> None:
+def test_count_precision(
+    modeldata_model_factory: Callable[..., MultiSignalModel], x64: bool, value: int
+) -> None:
     """Reject integer rounding in both supported execution precisions."""
     with jax.enable_x64(x64):
-        model = make_model()
+        model = modeldata_model_factory()
         with pytest.raises(ValueError, match="row 0.*exactly"):
             prepare_model_data(
                 model,
@@ -249,11 +273,13 @@ def test_count_precision(x64: bool, value: int) -> None:
             )
 
 
-def test_duplicate_after_population_resolution() -> None:
+def test_duplicate_after_population_resolution(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+) -> None:
     """Omitted and explicit sole-population labels identify the same key."""
     with pytest.raises(ValueError, match="duplicate"):
         prepare_model_data(
-            make_model(subpop=True),
+            modeldata_model_factory(subpop=True),
             {
                 "counts": ObservationData(
                     ["2026-01-04"] * 2, [1, None], subpopulations=[None, "A"]
@@ -263,9 +289,9 @@ def test_duplicate_after_population_resolution() -> None:
         )
 
 
-def test_measurement_fitting() -> None:
+def test_measurement_fitting(modeldata_measurement_model: MultiSignalModel) -> None:
     """All supplied sensors and dates are retained, including missing-only sensors."""
-    model = measurement_model()
+    model = modeldata_measurement_model
     supplied = ObservationData(
         ["2026-01-05", "2026-01-06", "2026-01-11", "2026-01-03"],
         [-0.8, -1.1, None, -0.9],
@@ -305,9 +331,9 @@ def test_measurement_fitting() -> None:
         model.sample(population_size=1000, **empty.model_kwargs)
 
 
-def test_measurement_errors() -> None:
+def test_measurement_errors(modeldata_measurement_model: MultiSignalModel) -> None:
     """Require sensor rows and finite execution values, including in float32."""
-    model = measurement_model()
+    model = modeldata_measurement_model
     populations = SubpopulationData([("A", 1.0)])
     for measurements in [
         {},
@@ -339,10 +365,14 @@ def test_measurement_errors() -> None:
     ],
 )
 def test_weekly_calendar_boundaries(
-    start: str, end: str, week_start: int, dates: list[str]
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+    start: str,
+    end: str,
+    week_start: int,
+    dates: list[str],
 ) -> None:
     """Weekly placement remains correct across leap days and year boundaries."""
-    model = make_model(weekly=True)
+    model = modeldata_model_factory(weekly=True)
     model.observations["counts"].start_dow = week_start
     prepared = prepare_model_data(
         model,
@@ -357,9 +387,11 @@ def test_weekly_calendar_boundaries(
     ]
 
 
-def test_measurement_duplicates_and_required_labels() -> None:
+def test_measurement_duplicates_and_required_labels(
+    modeldata_measurement_model: MultiSignalModel,
+) -> None:
     """Check sensor and population keys on all supplied rows."""
-    model = measurement_model()
+    model = modeldata_measurement_model
     populations = SubpopulationData([("A", 0.4), ("B", 0.6)])
     for supplied, message in [
         (
@@ -390,9 +422,11 @@ def test_measurement_duplicates_and_required_labels() -> None:
             )
 
 
-def test_dense_likelihood_mask() -> None:
+def test_dense_likelihood_mask(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+) -> None:
     """Only supplied finite values contribute likelihood despite generated grid cells."""
-    model = make_model()
+    model = modeldata_model_factory()
     data = prepare_model_data(
         model,
         {"counts": ObservationData(["2026-01-04", "2026-01-05"], [0, None])},
@@ -405,9 +439,11 @@ def test_dense_likelihood_mask() -> None:
     np.testing.assert_array_equal(likelihood[[0, 1, 2, 4]], 0)
 
 
-def test_unknown_process_and_unneeded_cutoff() -> None:
+def test_unknown_process_and_unneeded_cutoff(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+) -> None:
     """Reject keys absent from the model and cutoffs without reporting adjustment."""
-    model = make_model()
+    model = modeldata_model_factory()
     with pytest.raises(ValueError, match="Unknown observation"):
         prepare_model_data(
             model,
@@ -424,9 +460,11 @@ def test_unknown_process_and_unneeded_cutoff() -> None:
         )
 
 
-def test_invalid_preparation_input_types() -> None:
+def test_invalid_preparation_input_types(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+) -> None:
     """Require a model, an observation mapping, and the documented data objects."""
-    model = make_model()
+    model = modeldata_model_factory()
     observations = {"counts": ObservationData(["2026-01-04"], [1])}
     with pytest.raises(TypeError, match="Expected a MultiSignalModel"):
         prepare_model_data(None, observations)
@@ -440,26 +478,30 @@ def test_invalid_preparation_input_types() -> None:
         prepare_model_data(model, {"counts": [1]})
 
 
-def test_incompatible_population_descriptions() -> None:
+def test_incompatible_population_descriptions(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+) -> None:
     """Require a partition for subpopulation models and one entry for population models."""
     observations = {"counts": ObservationData(["2026-01-04"], [1])}
     with pytest.raises(
         ValueError, match="Subpopulation latent models require SubpopulationData"
     ):
-        prepare_model_data(make_model(subpop=True), observations)
+        prepare_model_data(modeldata_model_factory(subpop=True), observations)
     with pytest.raises(
         ValueError, match="PopulationInfections requires one subpopulation"
     ):
         prepare_model_data(
-            make_model(),
+            modeldata_model_factory(),
             observations,
             subpopulations=SubpopulationData([("A", 0.4), ("B", 0.6)]),
         )
 
 
-def test_unsupported_observation_process() -> None:
+def test_unsupported_observation_process(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+) -> None:
     """Identify processes that cannot be prepared as counts or measurements."""
-    model = make_model()
+    model = modeldata_model_factory()
     model.observations["unsupported"] = object()
     with pytest.raises(
         NotImplementedError,
@@ -469,10 +511,12 @@ def test_unsupported_observation_process() -> None:
 
 
 @pytest.mark.parametrize("subpop", [False, True])
-def test_population_counts_reject_subpopulation_labels(subpop: bool) -> None:
+def test_population_counts_reject_subpopulation_labels(
+    modeldata_model_factory: Callable[..., MultiSignalModel], subpop: bool
+) -> None:
     """Whole-population counts cannot select a constituent population by label."""
-    model = make_model(subpop=subpop)
-    model.observations["counts"] = make_model().observations["counts"]
+    model = modeldata_model_factory(subpop=subpop)
+    model.observations["counts"] = modeldata_model_factory().observations["counts"]
     with pytest.raises(
         ValueError, match="counts.*row 0: subpopulation label must be null"
     ):
@@ -485,24 +529,29 @@ def test_population_counts_reject_subpopulation_labels(subpop: bool) -> None:
         )
 
 
-def test_counts_reject_sensor_labels() -> None:
+def test_counts_reject_sensor_labels(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+) -> None:
     """Count observations reject sensor labels even when their values are missing."""
     with pytest.raises(
         ValueError, match="counts.*row 0: counts require null sensor labels"
     ):
         prepare_model_data(
-            make_model(),
+            modeldata_model_factory(),
             {"counts": ObservationData(["2026-01-04"], [None], sensors=["S"])},
         )
 
 
 @pytest.mark.parametrize("x64", [False, True])
-def test_count_overflow(x64: bool) -> None:
+def test_count_overflow(
+    modeldata_model_factory: Callable[..., MultiSignalModel], x64: bool
+) -> None:
     """Report integers too large for floating-point conversion with row context."""
     with (
         jax.enable_x64(x64),
         pytest.raises(ValueError, match="counts.*row 0: value cannot be represented"),
     ):
         prepare_model_data(
-            make_model(), {"counts": ObservationData(["2026-01-04"], [10**1000])}
+            modeldata_model_factory(),
+            {"counts": ObservationData(["2026-01-04"], [10**1000])},
         )

@@ -1,13 +1,14 @@
 """Prediction dates, independent requests, and predictive-array selections."""
 
+from collections.abc import Callable
 from datetime import date
 
 import numpy as np
 import polars as pl
 import pytest
 
+from pyrenew.model import MultiSignalModel
 from pyrenew.modeldata import ObservationData, SubpopulationData, prepare_model_data
-from test.modeldata_helpers import make_model, measurement_model
 
 
 @pytest.mark.parametrize(
@@ -15,11 +16,14 @@ from test.modeldata_helpers import make_model, measurement_model
     [(123, TypeError, "unsupported date"), ("2026-02-30", ValueError, "invalid date")],
 )
 def test_invalid_prediction_end_dates(
-    end_date: object, error: type[Exception], message: str
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+    end_date: object,
+    error: type[Exception],
+    message: str,
 ) -> None:
     """Invalid prediction dates retain their error type and identify end_date."""
     data = prepare_model_data(
-        make_model(), {"counts": ObservationData(["2026-01-04"], [1])}
+        modeldata_model_factory(), {"counts": ObservationData(["2026-01-04"], [1])}
     )
     with pytest.raises(error, match=f"end_date: {message}"):
         data.for_prediction(end_date=end_date)
@@ -27,9 +31,13 @@ def test_invalid_prediction_end_dates(
 
 @pytest.mark.parametrize("irregular", [False, True])
 @pytest.mark.parametrize("subpop", [False, True])
-def test_count_requests(irregular: bool, subpop: bool) -> None:
+def test_count_requests(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+    irregular: bool,
+    subpop: bool,
+) -> None:
     """Keep supplied missing targets and forecast every population on the calendar."""
-    model = make_model(subpop=subpop, weekly=True, irregular=irregular)
+    model = modeldata_model_factory(subpop=subpop, weekly=True, irregular=irregular)
     data = prepare_model_data(
         model,
         {
@@ -60,9 +68,11 @@ def test_count_requests(irregular: bool, subpop: bool) -> None:
         data.for_prediction(end_date="2026-01-09")
 
 
-def test_request_snapshots_and_reporting() -> None:
+def test_request_snapshots_and_reporting(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+) -> None:
     """Changing exposed fitting arguments cannot change subsequent predictions."""
-    model = make_model(reporting=True, irregular=True)
+    model = modeldata_model_factory(reporting=True, irregular=True)
     supplied = ObservationData(
         ["2026-01-04"], [None], reporting_cutoff_date="2026-01-05"
     )
@@ -134,6 +144,7 @@ def test_request_snapshots_and_reporting() -> None:
     ],
 )
 def test_fabricated_count_samples(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
     subpop: bool,
     irregular: bool,
     predicted_shape: tuple[int, ...],
@@ -142,7 +153,7 @@ def test_fabricated_count_samples(
 ) -> None:
     """Distinct values identify each selected position and preserve draw order."""
     data = prepare_model_data(
-        make_model(subpop=subpop, irregular=irregular),
+        modeldata_model_factory(subpop=subpop, irregular=irregular),
         {
             "counts": ObservationData(
                 ["2026-01-05", "2026-01-04"],
@@ -162,10 +173,12 @@ def test_fabricated_count_samples(
     assert frame["draw"].to_list() == [0] * len(expected[0]) + [1] * len(expected[1])
 
 
-def test_output_snapshot() -> None:
+def test_output_snapshot(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+) -> None:
     """Editing the exposed target table does not change sample labeling."""
     data = prepare_model_data(
-        make_model(), {"counts": ObservationData(["2026-01-04"], [1])}
+        modeldata_model_factory(), {"counts": ObservationData(["2026-01-04"], [1])}
     )
     request = data.for_prediction(end_date="2026-01-04")
     samples = {"counts_predicted": np.ones((1, 4)), "counts_obs": np.ones((1, 4))}
@@ -174,9 +187,11 @@ def test_output_snapshot() -> None:
     assert request.to_frame(samples).equals(expected)
 
 
-def test_output_errors_empty_and_zero_draws() -> None:
+def test_output_errors_empty_and_zero_draws(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+) -> None:
     """Validate sites and shapes even for empty results and ignore unselected NaNs."""
-    model = make_model()
+    model = modeldata_model_factory()
     data = prepare_model_data(
         model,
         {"counts": ObservationData(["2026-01-04"], [None])},
@@ -202,9 +217,11 @@ def test_output_errors_empty_and_zero_draws() -> None:
     assert empty.height == 0 and empty.schema["draw"] == pl.Int64
 
 
-def test_measurement_requests_and_samples() -> None:
+def test_measurement_requests_and_samples(
+    modeldata_measurement_model: MultiSignalModel,
+) -> None:
     """Forecast established pairs and share one underlying signal across sensors."""
-    model = measurement_model()
+    model = modeldata_measurement_model
     data = prepare_model_data(
         model,
         {

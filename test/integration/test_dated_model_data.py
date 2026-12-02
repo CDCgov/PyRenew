@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, timedelta
+from math import log10
 
 import jax
 import jax.numpy as jnp
@@ -33,7 +34,11 @@ from pyrenew.observation import (
 )
 from pyrenew.randomvariable import DistributionalVariable, VectorizedVariable
 from pyrenew.time import MMWR_WEEK
-from test.modeldata_helpers import ExampleMeasurement, count_process, latent_builder
+from test.test_helpers import (
+    ConcreteMeasurementObservation,
+    count_process,
+    latent_builder,
+)
 
 
 def random_walk(name: str, sd: float) -> RandomWalk:
@@ -76,6 +81,7 @@ def hospital_ed() -> tuple[MultiSignalModel, ModelData, int, date]:
         count_process(
             "hospital",
             DeterministicVariable("hospital_rate", 0.02),
+            aggregation="weekly",
             reporting=[0.2, 0.2, 0.2, 0.2, 0.2],
         )
     )
@@ -83,7 +89,7 @@ def hospital_ed() -> tuple[MultiSignalModel, ModelData, int, date]:
         count_process(
             "ed_visits",
             ascertainment.for_signal("ed_visits"),
-            weekly=False,
+            aggregation="daily",
             reporting=[0.4, 0.3, 0.2, 0.1],
         )
     )
@@ -140,6 +146,7 @@ def mobility_counts() -> tuple[MultiSignalModel, ModelData, int, date]:
                 name,
                 DeterministicVariable(f"{name}_rate", rate),
                 subpop=True,
+                aggregation="weekly",
             )
         )
     model = builder.build()
@@ -296,12 +303,17 @@ def hospital_wastewater() -> tuple[MultiSignalModel, ModelData, int, date]:
         subpop_rt_deviation_process=random_walk("catchment_rt_sd", 0.02),
     )
     builder.add_observation(
-        count_process("hospital", DeterministicVariable("hospital_rate", 0.02))
+        count_process(
+            "hospital",
+            DeterministicVariable("hospital_rate", 0.02),
+            aggregation="weekly",
+        )
     )
     builder.add_observation(
-        ExampleMeasurement(
+        ConcreteMeasurementObservation(
             name="wastewater",
             temporal_pmf_rv=DeterministicPMF("shedding", jnp.array([1.0])),
+            log10_scale=log10(500.0),
             noise=HierarchicalNormalNoise(
                 sensor_mode_rv=VectorizedVariable(
                     "sensor_modes",
