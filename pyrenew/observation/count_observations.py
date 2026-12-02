@@ -324,7 +324,9 @@ class CountObservation(BaseObservationProcess):
         self._deterministic("prop_already_reported", prop)
         if predicted.ndim == 2:
             prop = prop[:, None]
-        return predicted * prop
+        finite_pred = ~jnp.isnan(predicted)
+        safe_predicted = jnp.where(finite_pred, predicted, 0.0)
+        return jnp.where(finite_pred, safe_predicted * prop, predicted)
 
     def _apply_day_of_week(
         self,
@@ -492,8 +494,8 @@ class CountObservation(BaseObservationProcess):
         Evaluate the masked likelihood on a dense period grid.
 
         Builds a boolean mask from the non-NaN positions of
-        ``predicted`` and (if provided) ``obs``, replaces NaN entries
-        with safe placeholder values, and delegates to
+        ``predicted`` and (if provided) ``obs``, replaces masked predictions
+        and NaN observations with safe placeholder values, and delegates to
         ``noise.sample`` with the mask. Shape-agnostic: works on 1D
         period grids and 2D ``(n_periods, n_subpops)`` grids.
 
@@ -515,9 +517,10 @@ class CountObservation(BaseObservationProcess):
         Notes
         -----
         JAX evaluates ``log_prob`` for every element regardless of
-        the mask; replacing NaN with finite placeholders prevents
-        NaN propagation in the trace while ``mask=False`` excludes
-        those entries from the likelihood sum.
+        the mask. A positive placeholder mean at every masked position
+        prevents undefined gradients at zero means after the reporting
+        cutoff, as well as NaN propagation from initialization. These
+        positions remain excluded from the likelihood sum.
         """
         valid_pred = ~jnp.isnan(predicted)
         if obs is not None:
@@ -525,7 +528,7 @@ class CountObservation(BaseObservationProcess):
             mask = valid_pred & valid_obs
         else:
             mask = valid_pred
-        safe_predicted = jnp.where(jnp.isnan(predicted), 1.0, predicted)
+        safe_predicted = jnp.where(mask, predicted, 1.0)
         safe_obs = None
         if obs is not None:
             safe_obs = jnp.where(jnp.isnan(obs), 0.0, obs)
