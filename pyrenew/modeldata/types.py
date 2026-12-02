@@ -275,9 +275,11 @@ class ObservationData:
         Optional string labels, one per row. Measurements require sensor labels
         during preparation, including on rows with missing values.
     reporting_cutoff_date
-        Last reporting date represented by the input. Required for reporting-adjusted
-        counts. Use ``dataclasses.replace(data, reporting_cutoff_date=...)`` to set
-        it after reading.
+        Caller-supplied reporting reference date. Events occurring on this date
+        have reporting proportion ``reporting_delay_pmf[0]``. This date need
+        not appear among the observation dates. Required for reporting-adjusted
+        counts. Use ``dataclasses.replace(data, reporting_cutoff_date=...)`` to
+        set it after reading.
 
     Notes
     -----

@@ -11,8 +11,10 @@ import polars as pl
 import pytest
 from numpy import nan
 
+from pyrenew.deterministic import DeterministicVariable
 from pyrenew.model import MultiSignalModel
 from pyrenew.modeldata import ObservationData, SubpopulationData, prepare_model_data
+from test.test_helpers import count_process
 
 
 @pytest.mark.parametrize(
@@ -152,8 +154,62 @@ def test_empty_and_reporting(
     with numpyro.handlers.seed(rng_seed=1):
         model.sample(population_size=1000, **data.model_kwargs)
     observations["counts"] = replace(supplied, reporting_cutoff_date="2026-01-04")
-    with pytest.raises(ValueError, match="reporting_cutoff_date"):
-        prepare_model_data(model, observations)
+    data = prepare_model_data(model, observations)
+    assert data.model_kwargs["counts"]["right_truncation_offset"] == -1
+    with numpyro.handlers.seed(rng_seed=1):
+        model.sample(population_size=1000, **data.model_kwargs)
+
+
+@pytest.mark.parametrize("subpop", [False, True])
+@pytest.mark.parametrize("irregular", [False, True])
+def test_signals_with_different_reporting_cutoffs(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+    subpop: bool,
+    irregular: bool,
+) -> None:
+    """Anchor each signal's reporting fractions to its cutoff on the shared axis."""
+    model = modeldata_model_factory(subpop=subpop, irregular=irregular, reporting=True)
+    model.observations["later"] = count_process(
+        "later",
+        DeterministicVariable("later_rate", 0.1),
+        subpop=subpop,
+        aggregation="daily",
+        irregular=irregular,
+        reporting=[0.5, 0.5],
+    )
+    labels = ["A", "B"] if subpop else None
+    data = prepare_model_data(
+        model,
+        {
+            "counts": ObservationData(
+                ["2026-01-04", "2026-01-05"],
+                [1, 2],
+                subpopulations=labels,
+                reporting_cutoff_date="2026-01-05",
+            ),
+            "later": ObservationData(
+                ["2026-01-06", "2026-01-07"],
+                [3, 4],
+                subpopulations=labels,
+                reporting_cutoff_date="2026-01-08",
+            ),
+        },
+        subpopulations=SubpopulationData([("A", 0.6), ("B", 0.4)]) if subpop else None,
+    )
+    assert data.training_end == date(2026, 1, 7)
+    assert data.model_kwargs["counts"]["right_truncation_offset"] == -2
+    assert data.model_kwargs["later"]["right_truncation_offset"] == 1
+    with numpyro.handlers.seed(rng_seed=1), numpyro.handlers.trace() as trace:
+        model.sample(population_size=1000, **data.model_kwargs)
+    np.testing.assert_array_equal(
+        trace["counts_prop_already_reported"]["value"],
+        [1, 1, 1, 1, 0.5, 0, 0],
+    )
+    np.testing.assert_array_equal(
+        trace["later_prop_already_reported"]["value"], np.ones(7)
+    )
+    assert trace["counts_obs"]["is_observed"]
+    assert trace["later_obs"]["is_observed"]
 
 
 @pytest.mark.parametrize(

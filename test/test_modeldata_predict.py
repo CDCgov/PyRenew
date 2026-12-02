@@ -4,6 +4,7 @@ from collections.abc import Callable
 from datetime import date
 
 import numpy as np
+import numpyro
 import polars as pl
 import pytest
 
@@ -66,6 +67,50 @@ def test_count_requests(
     assert data.for_prediction(end_date="2026-01-10").output_rows.height == 2
     with pytest.raises(ValueError):
         data.for_prediction(end_date="2026-01-09")
+
+
+@pytest.mark.parametrize("weekly", [False, True])
+@pytest.mark.parametrize("subpop", [False, True])
+@pytest.mark.parametrize("irregular", [False, True])
+def test_prediction_disables_reporting_adjustment(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+    weekly: bool,
+    subpop: bool,
+    irregular: bool,
+) -> None:
+    """Predict fully reported counts for fitted dates and forecasts after a cutoff."""
+    model = modeldata_model_factory(
+        weekly=weekly, subpop=subpop, irregular=irregular, reporting=True
+    )
+    data = prepare_model_data(
+        model,
+        {
+            "counts": ObservationData(
+                ["2026-01-10"],
+                [None],
+                subpopulations=["A"] if subpop else None,
+                reporting_cutoff_date="2026-01-08",
+            )
+        },
+        subpopulations=SubpopulationData([("A", 0.6), ("B", 0.4)]) if subpop else None,
+    )
+    assert data.model_kwargs["counts"]["right_truncation_offset"] == -2
+    request = data.for_prediction(end_date="2026-01-17")
+    assert request.model_kwargs["counts"]["right_truncation_offset"] is None
+    assert request.model_kwargs["counts"]["obs"] is None
+    model.validate_data(**request.model_kwargs)
+    with numpyro.handlers.seed(rng_seed=1), numpyro.handlers.trace() as trace:
+        model.sample(population_size=1000, **request.model_kwargs)
+    assert "counts_prop_already_reported" not in trace
+    latent_site = "latent_infections_by_subpop" if subpop else "latent_infections"
+    expected = 0.1 * np.asarray(trace[latent_site]["value"])
+    if weekly:
+        np.testing.assert_allclose(trace["counts_predicted_daily"]["value"], expected)
+        expected = expected[3:].reshape((2, 7) + expected.shape[1:]).sum(axis=1)
+    np.testing.assert_allclose(trace["counts_predicted"]["value"], expected)
+    assert np.all(expected > 0)
+    assert request.output_rows["period_end"].min() == date(2026, 1, 10)
+    assert request.output_rows["period_end"].max() == date(2026, 1, 17)
 
 
 def test_request_snapshots_and_reporting(

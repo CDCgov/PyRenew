@@ -576,13 +576,6 @@ class CountObservation(BaseObservationProcess):
         offset, _ = self.count_calendar(n_total, first_day_dow)
         return (jnp.asarray(period_end_times) - offset - (P - 1)) // P
 
-    def _validate_reporting_offset(self, right_truncation_offset: int | None) -> None:
-        """Reject a reporting cutoff before the end of the modeled axis."""
-        if right_truncation_offset is not None and right_truncation_offset < 0:
-            raise ValueError(
-                f"Observation '{self.name}': right_truncation_offset must be nonnegative"
-            )
-
     def count_calendar(
         self, n_total: int, first_day_dow: int | None
     ) -> tuple[int, int]:
@@ -692,7 +685,8 @@ class PopulationCounts(CountObservation):
             ``aggregation == "weekly"`` so weekly observation periods can be
             aligned to the shared daily model axis.
         right_truncation_offset
-            Nonnegative number of reporting days after the modeled axis.
+            Reporting cutoff minus the final day of the modeled axis, in days.
+            Negative offsets place the cutoff before the final day.
         **kwargs
             Additional keyword arguments (ignored).
 
@@ -703,7 +697,6 @@ class PopulationCounts(CountObservation):
             checks, or if ``first_day_dow`` is missing when
             ``aggregation == "weekly"``.
         """
-        self._validate_reporting_offset(right_truncation_offset)
         if self.reporting_schedule == "regular":
             if obs is None:
                 return
@@ -913,7 +906,8 @@ class SubpopulationCounts(CountObservation):
             ``reporting_schedule="irregular"``: shape ``(n_obs,)``
             with one subpopulation per observation.
         right_truncation_offset
-            Nonnegative number of reporting days after the modeled axis.
+            Reporting cutoff minus the final day of the modeled axis, in days.
+            Negative offsets place the cutoff before the final day.
         **kwargs
             Additional keyword arguments (ignored).
 
@@ -925,7 +919,6 @@ class SubpopulationCounts(CountObservation):
             provided, or ``first_day_dow`` is missing when
             ``aggregation == "weekly"``.
         """
-        self._validate_reporting_offset(right_truncation_offset)
         if obs is not None and subpop_indices is None:
             raise ValueError(
                 f"Observation '{self.name}': subpop_indices is required "
