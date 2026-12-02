@@ -1,3 +1,0 @@
-# Dated data
-
-::: pyrenew.datedata

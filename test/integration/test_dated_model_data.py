@@ -13,12 +13,6 @@ import pytest
 from jax.typing import ArrayLike
 
 from pyrenew.ascertainment import IndependentAscertainment
-from pyrenew.datedata import (
-    ModelData,
-    SubpopulationData,
-    prepare_model_data,
-    read_observations_from_frame,
-)
 from pyrenew.deterministic import DeterministicPMF, DeterministicVariable
 from pyrenew.latent import (
     MobilitySubpopulationInfections,
@@ -28,6 +22,12 @@ from pyrenew.latent import (
     WeeklyTemporalProcess,
 )
 from pyrenew.model import MultiSignalModel, PyrenewBuilder
+from pyrenew.modeldata import (
+    ModelData,
+    SubpopulationData,
+    prepare_model_data,
+    read_observations_from_frame,
+)
 from pyrenew.observation import (
     HierarchicalNormalNoise,
     MeasurementObservation,

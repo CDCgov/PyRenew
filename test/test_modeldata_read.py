@@ -5,7 +5,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from pyrenew.datedata import (
+from pyrenew.modeldata import (
     ObservationData,
     read_observations_from_file,
     read_observations_from_frame,
