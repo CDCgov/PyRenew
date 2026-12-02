@@ -107,12 +107,17 @@ class PredictionData:
         values = np.empty((n_draws, len(self._selections)), dtype=float)
         for i, selection in enumerate(self._selections):
             selected = arrays[selection.site][(slice(None), *selection.indices)]
-            context = f"Site {selection.site!r}, target {self._rows.row(i, named=True)}"
             if not np.all(np.isfinite(selected)):
+                context = (
+                    f"Site {selection.site!r}, target {self._rows.row(i, named=True)}"
+                )
                 raise ValueError(f"{context}: selected values must be finite")
             if selection.sampled_count and np.any(
                 (selected < 0) | (selected != np.floor(selected))
             ):
+                context = (
+                    f"Site {selection.site!r}, target {self._rows.row(i, named=True)}"
+                )
                 raise ValueError(
                     f"{context}: sampled counts must be nonnegative integers"
                 )
@@ -136,7 +141,10 @@ def _prepare_prediction(data: ModelData, end_date: DateInput) -> PredictionData:
     PredictionData
         Arguments and selected output positions for the requested horizon.
     """
-    end = _date(end_date, "end_date")
+    try:
+        end = _date(end_date)
+    except (TypeError, ValueError) as error:
+        raise type(error)(f"end_date: {error}") from error
     if end < data.training_end:
         raise ValueError("end_date must be on or after training_end")
     axis_start = data.training_start - timedelta(days=data._n_init)

@@ -84,32 +84,29 @@ def _daily_dates(start: date, end: date) -> tuple[date, ...]:
     return tuple(start + timedelta(days=i) for i in range((end - start).days + 1))
 
 
-def _execution_value(value: NumericValue, *, count: bool, context: str) -> None:
+def _execution_value(value: NumericValue, *, count: bool) -> None:
     """Check values before conversion to the active JAX floating-point dtype."""
     if value is None:
         return
     if count and (value < 0 or (isinstance(value, float) and not value.is_integer())):
-        raise ValueError(f"{context}: counts must be nonnegative integers")
+        raise ValueError("counts must be nonnegative integers")
     try:
         with np.errstate(over="ignore"):
             converted = np.asarray(value, dtype=jnp.asarray(0.0).dtype).item()
     except (OverflowError, ValueError) as error:
         raise ValueError(
-            f"{context}: value cannot be represented in the execution dtype"
+            "value cannot be represented in the execution dtype"
         ) from error
     if not np.isfinite(converted):
-        raise ValueError(f"{context}: value must remain finite in the execution dtype")
+        raise ValueError("value must remain finite in the execution dtype")
     if count and int(converted) != int(value):
-        raise ValueError(
-            f"{context}: count cannot be represented exactly in the execution dtype"
-        )
+        raise ValueError("count cannot be represented exactly in the execution dtype")
 
 
 def _population_index(
     label: str | None,
     aggregate: bool,
     populations: SubpopulationData | None,
-    context: str,
 ) -> int | None:
     """Resolve row population labels according to the observation's coverage.
 
@@ -120,12 +117,12 @@ def _population_index(
     """
     if aggregate or populations is None:
         if label is not None:
-            raise ValueError(f"{context}: subpopulation label must be null")
+            raise ValueError("subpopulation label must be null")
         return None if aggregate else 0
     if label is None and len(populations.names) == 1:
         return 0
     if label is None or label not in populations.names:
-        raise ValueError(f"{context}: unknown or missing subpopulation {label!r}")
+        raise ValueError(f"unknown or missing subpopulation {label!r}")
     return populations.index(label)
 
 
@@ -171,16 +168,21 @@ def _count_arguments(
     aggregate = process.infection_resolution() == "aggregate"
     args: CountArguments = {}
     if process.reporting_schedule == "regular":
-        n_periods = process.count_calendar(n_total, axis_start.weekday())[1]
-        shape = (n_periods,) if aggregate else (n_periods, record.n_populations)
-        values = np.full(shape, np.nan, dtype=jnp.asarray(0.0).dtype)
-        for row in rows:
-            index = _period_index(
-                (row.end - axis_start).days, record.offset, process.aggregation_period
-            )
-            if row.value is not None:
-                values[index if aggregate else (index, row.population)] = row.value
-        args["obs"] = None if prediction else jnp.asarray(values)
+        if prediction:
+            args["obs"] = None
+        else:
+            n_periods = process.count_calendar(n_total, axis_start.weekday())[1]
+            shape = (n_periods,) if aggregate else (n_periods, record.n_populations)
+            values = np.full(shape, np.nan, dtype=jnp.asarray(0.0).dtype)
+            for row in rows:
+                index = _period_index(
+                    (row.end - axis_start).days,
+                    record.offset,
+                    process.aggregation_period,
+                )
+                if row.value is not None:
+                    values[index if aggregate else (index, row.population)] = row.value
+            args["obs"] = jnp.asarray(values)
         if not aggregate:
             args["subpop_indices"] = jnp.arange(record.n_populations)
     else:
@@ -254,7 +256,7 @@ def _inspection_row(
         "population": None if populations is None else populations.name,
         "subpopulation": None
         if populations is None or row.population is None
-        else populations.names[row.population],
+        else populations.subpopulations[row.population][0],
         "sensor": row.sensor,
         "period_start": row.start,
         "period_end": row.end,
@@ -296,23 +298,28 @@ def _observation_rows(
     for i, (day, value, label, sensor) in enumerate(
         zip(data.dates, data.values, data.subpopulations, data.sensors, strict=True)
     ):
-        context = f"Observation {name!r}, row {i}"
-        _execution_value(value, count=is_count, context=context)
-        population = _population_index(
-            label,
-            process.infection_resolution() == "aggregate",
-            populations,
-            context,
-        )
+        try:
+            _execution_value(value, count=is_count)
+            population = _population_index(
+                label,
+                process.infection_resolution() == "aggregate",
+                populations,
+            )
+        except (TypeError, ValueError) as error:
+            raise type(error)(f"Observation {name!r}, row {i}: {error}") from error
         if is_count and sensor is not None:
-            raise ValueError(f"{context}: counts require null sensor labels")
+            raise ValueError(
+                f"Observation {name!r}, row {i}: counts require null sensor labels"
+            )
         if not is_count and sensor is None:
-            raise ValueError(f"{context}: measurements require sensor labels")
+            raise ValueError(
+                f"Observation {name!r}, row {i}: measurements require sensor labels"
+            )
         if isinstance(process, CountObservation) and process.aggregation == "weekly":
             assert process.start_dow is not None
             if day.weekday() != (process.start_dow + 6) % 7:
                 raise ValueError(
-                    f"{context}: {day} is not a configured week-ending date"
+                    f"Observation {name!r}, row {i}: {day} is not a configured week-ending date"
                 )
         row = _Row(
             day - timedelta(days=period_days - 1),
@@ -325,7 +332,7 @@ def _observation_rows(
         key = (day, population, sensor)
         if key in seen:
             raise ValueError(
-                f"{context}: duplicate key {key}; first supplied at row {seen[key]}"
+                f"Observation {name!r}, row {i}: duplicate key {key}; first supplied at row {seen[key]}"
             )
         seen[key] = i
         rows.append(row)
@@ -446,7 +453,9 @@ def prepare_model_data(
             raise NotImplementedError(
                 f"Observation {name!r}: unsupported observation process"
             )
-        supplied = observations.get(name, ObservationData([], []))
+        supplied = (
+            observations[name] if name in observations else ObservationData([], [])
+        )
         if not isinstance(supplied, ObservationData):
             raise TypeError(f"Observation {name!r}: expected ObservationData")
         try:
@@ -495,7 +504,10 @@ def prepare_model_data(
                 raise ValueError(
                     f"Observation {name!r}: reporting_cutoff_date is required"
                 )
-            reporting_offset = (_date(cutoff, "reporting_cutoff_date") - end).days
+            try:
+                reporting_offset = (_date(cutoff) - end).days
+            except (TypeError, ValueError) as error:
+                raise type(error)(f"reporting_cutoff_date: {error}") from error
             if reporting_offset < 0:
                 raise ValueError(
                     f"Observation {name!r}: reporting_cutoff_date must be on or after training_end"
@@ -549,10 +561,9 @@ def prepare_model_data(
                     days=process.aggregation_period - 1
                 )
                 for pop in populations:
-                    row = lookup.get(
-                        (period_end, pop),
-                        _Row(period_start, period_end, None, pop, None, None),
-                    )
+                    row = lookup.get((period_end, pop))
+                    if row is None:
+                        row = _Row(period_start, period_end, None, pop, None, None)
                     aligned.append(
                         _inspection_row(row, record, subpopulations, axis_start)
                     )

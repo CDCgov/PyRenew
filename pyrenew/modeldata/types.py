@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import TypedDict
@@ -40,7 +40,7 @@ class MeasurementArguments(TypedDict):
     n_sensors: int
 
 
-def _collection(values: object, context: str) -> tuple[object, ...]:
+def _collection(values: object) -> tuple[object, ...]:
     """Copy a supported one-dimensional collection without coercing its values.
 
     Returns
@@ -50,16 +50,16 @@ def _collection(values: object, context: str) -> tuple[object, ...]:
     """
     if isinstance(values, (np.ndarray, jax.Array, pl.Series)):
         if isinstance(values, (np.ndarray, jax.Array)) and values.ndim != 1:
-            raise ValueError(f"{context}: expected a one-dimensional collection")
+            raise ValueError("expected a one-dimensional collection")
         return tuple(
             values.to_list() if isinstance(values, pl.Series) else np.asarray(values)
         )
     if isinstance(values, Sequence) and not isinstance(values, (str, bytes)):
         return tuple(values)
-    raise TypeError(f"{context}: expected a sequence, array, or Polars Series")
+    raise TypeError("expected a sequence, array, or Polars Series")
 
 
-def _date(value: object, context: str) -> date:
+def _date(value: object) -> date:
     """Convert a supported date to datetime.date, retaining its calendar date.
 
     Returns
@@ -68,23 +68,23 @@ def _date(value: object, context: str) -> date:
         Calendar date with the time component discarded.
     """
     if value is None or (isinstance(value, np.datetime64) and np.isnat(value)):
-        raise ValueError(f"{context}: date must not be missing")
+        raise ValueError("date must not be missing")
     if isinstance(value, str):
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-            raise ValueError(f"{context}: expected YYYY-MM-DD, got {value!r}")
+            raise ValueError(f"expected YYYY-MM-DD, got {value!r}")
         try:
             value = date.fromisoformat(value)
         except ValueError as error:
-            raise ValueError(f"{context}: invalid date {value!r}") from error
+            raise ValueError(f"invalid date {value!r}") from error
     if not isinstance(value, (date, datetime, np.datetime64)):
-        raise TypeError(f"{context}: unsupported date {value!r}")
+        raise TypeError(f"unsupported date {value!r}")
     try:
         return convert_date(value)
     except (ValueError, OverflowError) as error:
-        raise ValueError(f"{context}: invalid date {value!r}") from error
+        raise ValueError(f"invalid date {value!r}") from error
 
 
-def _value(value: object, context: str) -> NumericValue:
+def _value(value: object) -> NumericValue:
     """Preserve integers and finite real values, representing missing values as None.
 
     Returns
@@ -97,18 +97,18 @@ def _value(value: object, context: str) -> NumericValue:
     if isinstance(value, (bool, np.bool_)) or not isinstance(
         value, (int, float, np.integer, np.floating)
     ):
-        raise TypeError(f"{context}: expected an integer, float, or missing value")
+        raise TypeError("expected an integer, float, or missing value")
     if isinstance(value, (int, np.integer)):
         return int(value)
     result = float(value)
     if math.isnan(result):
         return None
     if not math.isfinite(result):
-        raise ValueError(f"{context}: value must be finite or missing")
+        raise ValueError("value must be finite or missing")
     return result
 
 
-def _label(value: object, context: str, *, optional: bool = True) -> str | None:
+def _label(value: object, *, optional: bool = True) -> str | None:
     """Validate a string label without changing its spelling.
 
     Returns
@@ -119,10 +119,34 @@ def _label(value: object, context: str, *, optional: bool = True) -> str | None:
     if value is None and optional:
         return None
     if not isinstance(value, str):
-        raise TypeError(f"{context}: expected a string label")
+        raise TypeError("expected a string label")
     if not value.strip():
-        raise ValueError(f"{context}: label must not be empty")
+        raise ValueError("label must not be empty")
     return value
+
+
+def _convert_rows[T](
+    values: object, convert: Callable[[object], T], field: str, *, label: bool = False
+) -> tuple[T, ...]:
+    """Convert an input collection, identifying invalid fields and rows in errors.
+
+    Returns
+    -------
+    tuple[T, ...]
+        Converted entries in input order.
+    """
+    try:
+        entries = _collection(values)
+    except (TypeError, ValueError) as error:
+        raise type(error)(f"{field}: {error}") from error
+    result: list[T] = []
+    for i, value in enumerate(entries):
+        try:
+            result.append(convert(value))
+        except (TypeError, ValueError) as error:
+            context = f"row {i}, {field}" if label else f"row {i}"
+            raise type(error)(f"{context}: {error}") from error
+    return tuple(result)
 
 
 @dataclass(frozen=True, init=False)
@@ -147,13 +171,23 @@ class SubpopulationData:
     ) -> None:
         """Validate and copy an ordered population partition."""
         pairs: list[tuple[str, float]] = []
-        for i, pair in enumerate(_collection(subpopulations, "subpopulations")):
-            entries = _collection(pair, f"subpopulations entry {i}")
+        try:
+            supplied = _collection(subpopulations)
+        except (TypeError, ValueError) as error:
+            raise type(error)(f"subpopulations: {error}") from error
+        for i, pair in enumerate(supplied):
+            try:
+                entries = _collection(pair)
+            except (TypeError, ValueError) as error:
+                raise type(error)(f"subpopulations entry {i}: {error}") from error
             if len(entries) != 2:
                 raise ValueError("Each subpopulation must have a name and fraction")
-            label = _label(entries[0], f"subpopulations entry {i}", optional=False)
+            try:
+                label = _label(entries[0], optional=False)
+                fraction = _value(entries[1])
+            except (TypeError, ValueError) as error:
+                raise type(error)(f"subpopulations entry {i}: {error}") from error
             assert label is not None
-            fraction = _value(entries[1], f"subpopulations entry {i}")
             if fraction is None or fraction < 0:
                 raise ValueError("Population fractions must be finite and nonnegative")
             pairs.append((label, float(fraction)))
@@ -162,7 +196,10 @@ class SubpopulationData:
             raise ValueError("Supply at least one subpopulation with unique names")
         if not np.isclose(sum(fraction for _, fraction in pairs), 1.0, atol=1e-6):
             raise ValueError("Population fractions must sum to one")
-        _label(name, "population name")
+        try:
+            _label(name)
+        except (TypeError, ValueError) as error:
+            raise type(error)(f"population name: {error}") from error
         if len(pairs) > 1 and name in names:
             raise ValueError(
                 "Whole-population name must differ from subpopulation names"
@@ -253,20 +290,13 @@ class ObservationData:
         reporting_cutoff_date: DateInput | None = None,
     ) -> None:
         """Copy rows, convert dates, and represent missing values as None."""
-        self.dates = tuple(
-            _date(x, f"row {i}") for i, x in enumerate(_collection(dates, "dates"))
-        )
-        self.values = tuple(
-            _value(x, f"row {i}") for i, x in enumerate(_collection(values, "values"))
-        )
+        self.dates = _convert_rows(dates, _date, "dates")
+        self.values = _convert_rows(values, _value, "values")
         for field, labels in (("subpopulations", subpopulations), ("sensors", sensors)):
             copied = (
                 (None,) * len(self.dates)
                 if labels is None
-                else tuple(
-                    _label(x, f"row {i}, {field}")
-                    for i, x in enumerate(_collection(labels, field))
-                )
+                else _convert_rows(labels, _label, field, label=True)
             )
             setattr(self, field, copied)
         if (
@@ -283,8 +313,9 @@ class ObservationData:
             raise ValueError(
                 "Dates, values, subpopulations, and sensors must have matching lengths"
             )
-        self.reporting_cutoff_date = (
-            None
-            if reporting_cutoff_date is None
-            else _date(reporting_cutoff_date, "reporting_cutoff_date")
-        )
+        try:
+            self.reporting_cutoff_date = (
+                None if reporting_cutoff_date is None else _date(reporting_cutoff_date)
+            )
+        except (TypeError, ValueError) as error:
+            raise type(error)(f"reporting_cutoff_date: {error}") from error

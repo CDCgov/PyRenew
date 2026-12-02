@@ -38,17 +38,25 @@ def read_observations_from_frame(frame: pl.DataFrame) -> dict[str, ObservationDa
         )
     groups: dict[str, list[tuple[date, NumericValue, str | None, str | None]]] = {}
     for i, row in enumerate(frame.iter_rows(named=True)):
-        name = _label(row["observation"], f"frame row {i}, observation", optional=False)
+        try:
+            name = _label(row["observation"], optional=False)
+        except (TypeError, ValueError) as error:
+            raise type(error)(f"frame row {i}, observation: {error}") from error
         assert name is not None
-        context = f"Observation {name!r}, frame row {i}"
-        groups.setdefault(name, []).append(
-            (
-                _date(row["date"], context),
-                _value(row["value"], context),
-                _label(row.get("subpopulation"), context),
-                _label(row.get("sensor"), context),
+        try:
+            entry = (
+                _date(row["date"]),
+                _value(row["value"]),
+                _label(row.get("subpopulation")),
+                _label(row.get("sensor")),
             )
-        )
+        except (TypeError, ValueError) as error:
+            raise type(error)(
+                f"Observation {name!r}, frame row {i}: {error}"
+            ) from error
+        if name not in groups:
+            groups[name] = []
+        groups[name].append(entry)
     return {
         name: ObservationData(
             [row[0] for row in rows],
@@ -60,7 +68,7 @@ def read_observations_from_frame(frame: pl.DataFrame) -> dict[str, ObservationDa
     }
 
 
-def _csv_value(value: str | None, context: str) -> int | float | None:
+def _csv_value(value: str | None) -> int | float | None:
     """Parse CSV numbers without rounding integer values through a float.
 
     Returns
@@ -73,15 +81,13 @@ def _csv_value(value: str | None, context: str) -> int | float | None:
     try:
         parsed = Decimal(value)
     except InvalidOperation as error:
-        raise ValueError(f"{context}: invalid numeric value {value!r}") from error
+        raise ValueError(f"invalid numeric value {value!r}") from error
     if parsed.is_nan():
         return None
     if not parsed.is_finite():
-        raise ValueError(f"{context}: value must be finite or missing")
+        raise ValueError("value must be finite or missing")
     return (
-        int(parsed)
-        if parsed == parsed.to_integral_value()
-        else _value(float(parsed), context)
+        int(parsed) if parsed == parsed.to_integral_value() else _value(float(parsed))
     )
 
 
@@ -112,10 +118,14 @@ def read_observations_from_file(path: str | Path) -> dict[str, ObservationData]:
     frame = pl.read_csv(path, infer_schema=False)
     if not _REQUIRED <= set(frame.columns) or set(frame.columns) - _COLUMNS:
         return read_observations_from_frame(frame)
-    values = [
-        _csv_value(row["value"], f"Observation {row['observation']!r}, frame row {i}")
-        for i, row in enumerate(frame.iter_rows(named=True))
-    ]
+    values: list[NumericValue] = []
+    for i, row in enumerate(frame.iter_rows(named=True)):
+        try:
+            values.append(_csv_value(row["value"]))
+        except (TypeError, ValueError) as error:
+            raise type(error)(
+                f"Observation {row['observation']!r}, frame row {i}: {error}"
+            ) from error
     frame = frame.with_columns(pl.Series("value", values, dtype=pl.Object))
     for column in ("subpopulation", "sensor"):
         if column in frame.columns:
