@@ -298,10 +298,11 @@ class CountObservation(BaseObservationProcess):
             Predicted counts. Shape: (n_timepoints,) or
             (n_timepoints, n_subpops).
         right_truncation_offset
-            Reporting cutoff minus the final day of the predicted daily
-            axis, in days. An offset of 0 allows only delay-0 reports for
-            the final day. Negative offsets give zero reporting proportions
-            for days after the cutoff.
+            Difference between a user-supplied reference date and
+            the final day of the predicted daily axis.
+            An offset of 0 allows only delay-0 reports for the final day.
+            Negative offsets give zero reporting proportions
+            for days after the reference date.
 
         Returns
         -------
@@ -451,9 +452,11 @@ class CountObservation(BaseObservationProcess):
             ``aggregation == "weekly"``.
         right_truncation_offset
             If set (together with ``right_truncation_rv``), the
-            reporting cutoff minus the final day of the shared daily
-            axis, in days. Negative offsets give zero reporting proportions
-            for days after the cutoff.
+            difference between a user-supplied reference date and the
+            final day of the shared daily axis.
+            Negative offsets give zero reporting proportions
+            for days after the reference date.
+
 
         Returns
         -------
@@ -519,8 +522,8 @@ class CountObservation(BaseObservationProcess):
         JAX evaluates ``log_prob`` for every element regardless of
         the mask. A positive placeholder mean at every masked position
         prevents undefined gradients at zero means after the reporting
-        cutoff, as well as NaN propagation from initialization. These
-        positions remain excluded from the likelihood sum.
+        reference date, as well as NaN propagation from initialization.
+        These positions remain excluded from the likelihood sum.
         """
         valid_pred = ~jnp.isnan(predicted)
         if obs is not None:
@@ -756,9 +759,8 @@ class PopulationCounts(CountObservation):
         right_truncation_offset
             If provided (and ``right_truncation_rv`` was set at
             construction), apply right-truncation adjustment to the
-            daily predictions. The offset is the reporting cutoff minus
-            the final day of the shared daily axis, in days. Negative
-            offsets give zero reporting proportions for days after the cutoff.
+            daily predictions. Negative offsets give zero reporting
+            proportions for days after the cutoff.
         first_day_dow
             Day-of-week index of the first timepoint on the shared
             time axis (0=Monday, 6=Sunday, ISO convention). Required
