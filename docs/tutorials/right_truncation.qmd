@@ -61,23 +61,23 @@ $$
 $$
 
 Here, $F$ is the CDF of the reporting delay, and $k_t$ is the number of days from event date t to a caller-supplied reporting reference date.
-Events occurring on the reference date have reporting proportion reporting_delay_pmf[0].
+Events occurring on the reference date have reporting proportion `reporting_delay_pmf[0]`.
 
 To apply these proportions, PyRenew needs to locate the reference date relative to the dates being modeled.
 PyRnew constructs a shared daily timeline from the supplied observation dates across all observation data sources.
 Each source can have its own reporting reference date, which may fall before, on, or after the final day of that timeline.
-PyRenew expresses this relationship as the **right truncation offset**. If T is the final day of the shared model timeline, then:
+PyRenew expresses this relationship as the **right truncation offset**.
+If T is the final day of the shared model timeline, then:
 
 $$
-\text{offset} = \text{reference date} - T
+  \text{offset} = \text{reference date} - T
 $$
 
 For an event on date t, its reporting age is therefore:
 
 $$
-k_t = (T - t) + \text{offset} = \text{reference date} - t
+  k_t = (T - t) + \text{offset} = \text{reference date} - t
 $$
-
 
 ## Reporting delay and proportion already reported
 
@@ -333,9 +333,9 @@ In the bottom panel (right-truncated), the mean turns downward at the right edge
 
 Right-truncation adjustment is enabled by passing a `right_truncation_rv` (reporting delay PMF) at construction time and a `right_truncation_offset` at sample time.
 
-  | Argument                  | Where       | Purpose                                            |
-  | ------------------------- | ----------- | -------------------------------------------------- |
-  | `right_truncation_rv`     | Constructor | Reporting delay PMF                                |
+  | Argument                  | Where       | Purpose                                          |
+  | ------------------------- | ----------- | ------------------------------------------------ |
+  | `right_truncation_rv`     | Constructor | Reporting delay PMF                              |
   | `right_truncation_offset` | `sample()`  | Reference date minus final day of the model axis |
 
 When either is `None`, the adjustment is disabled and the process behaves identically to one without right-truncation.

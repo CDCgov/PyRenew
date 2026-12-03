@@ -457,7 +457,6 @@ class CountObservation(BaseObservationProcess):
             Negative offsets give zero reporting proportions
             for days after the reference date.
 
-
         Returns
         -------
         ArrayLike
