@@ -87,14 +87,17 @@ def test_prediction_disables_reporting_adjustment(
         {
             "counts": ObservationData(
                 ["2026-01-10"],
-                [None],
+                [0],
                 subpopulations=["A"] if subpop else None,
-                reporting_cutoff_date="2026-01-08",
+                reporting_cutoff_date="2026-01-03",
             )
         },
         subpopulations=SubpopulationData([("A", 0.6), ("B", 0.4)]) if subpop else None,
     )
-    assert data.model_kwargs["counts"]["right_truncation_offset"] == -2
+    assert data.model_kwargs["counts"]["right_truncation_offset"] == -7
+    assert not data.aligned_observations["used_in_likelihood"].any()
+    supplied = data.aligned_observations.filter(pl.col("source_row").is_not_null())
+    assert supplied["value"].to_list() == [0]
     request = data.for_prediction(end_date="2026-01-17")
     assert request.model_kwargs["counts"]["right_truncation_offset"] is None
     assert request.model_kwargs["counts"]["obs"] is None

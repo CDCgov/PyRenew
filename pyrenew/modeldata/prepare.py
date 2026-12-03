@@ -10,7 +10,10 @@ from typing import TYPE_CHECKING
 import jax.numpy as jnp
 import numpy as np
 import polars as pl
+from jax.typing import ArrayLike
 
+from pyrenew.convolve import compute_prop_already_reported
+from pyrenew.deterministic import DeterministicPMF, DeterministicVariable
 from pyrenew.latent import PopulationInfections
 from pyrenew.model import MultiSignalModel
 from pyrenew.modeldata.types import (
@@ -71,6 +74,7 @@ class _Process:
     reporting_offset: int | None
     sensor_labels: tuple[str, ...] = ()
     sensor_indices: dict[str | None, int] = field(default_factory=dict)
+    unavailable_period_ends: frozenset[date] = frozenset()
 
 
 def _daily_dates(start: date, end: date) -> tuple[date, ...]:
@@ -150,6 +154,66 @@ def _period_index(time: int, offset: int, period_days: int) -> int:
     return (time - offset - period_days + 1) // period_days
 
 
+def _unavailable_reporting_periods(
+    process: CountObservation,
+    axis_start: date,
+    n_total: int,
+    reporting_offset: int,
+) -> frozenset[date]:
+    """Find count periods with no reporting available before fitting.
+
+    Fixed PMFs supplied as ``DeterministicPMF`` or ``DeterministicVariable``
+    determine daily availability. Other random variables are not evaluated;
+    only days after the reporting cutoff are known to be unavailable.
+
+    Returns
+    -------
+    frozenset[date]
+        End dates of complete periods whose daily reporting proportions are zero.
+    """
+    rv = process.right_truncation_rv
+    pmf: ArrayLike | None
+    if isinstance(rv, DeterministicPMF):
+        pmf = rv.basevar.value
+    elif isinstance(rv, DeterministicVariable):
+        pmf = rv.value
+    else:
+        pmf = None
+    if pmf is None:
+        available = np.arange(n_total) <= n_total - 1 + reporting_offset
+    else:
+        available = (
+            np.asarray(compute_prop_already_reported(pmf, n_total, reporting_offset))
+            > 0
+        )
+    offset, n_periods = process.count_calendar(n_total, axis_start.weekday())
+    period_days = process.aggregation_period
+    period_available = (
+        available[offset : offset + n_periods * period_days]
+        .reshape(n_periods, period_days)
+        .any(axis=1)
+    )
+    return frozenset(
+        axis_start + timedelta(days=offset + (int(index) + 1) * period_days - 1)
+        for index in np.flatnonzero(~period_available)
+    )
+
+
+def _used_in_likelihood(row: _Row, record: _Process) -> bool:
+    """Check whether a supplied value has reporting available for its period.
+
+    Returns
+    -------
+    bool
+        Whether the row contributes to the prepared fitting likelihood.
+    """
+    return (
+        row.source is not None
+        and row.value is not None
+        and row.end not in record.unavailable_period_ends
+    )
+
+
 def _calendar_rows(
     record: _Process, axis_start: date, n_periods: int
 ) -> Iterator[_Row]:
@@ -209,14 +273,16 @@ def _count_arguments(
                     record.offset,
                     process.aggregation_period,
                 )
-                if row.value is not None:
+                if _used_in_likelihood(row, record):
                     values[index if aggregate else (index, row.population)] = row.value
             args["obs"] = jnp.asarray(values)
         if not aggregate:
             args["subpop_indices"] = jnp.arange(record.n_populations)
     else:
         selected = (
-            rows if prediction else tuple(row for row in rows if row.value is not None)
+            rows
+            if prediction
+            else tuple(row for row in rows if _used_in_likelihood(row, record))
         )
         args["obs"] = (
             None
@@ -299,7 +365,7 @@ def _inspection_row(
         else None,
         "subpopulation_index": row.population,
         "sensor_index": record.sensor_indices.get(row.sensor),
-        "used_in_likelihood": row.source is not None and row.value is not None,
+        "used_in_likelihood": _used_in_likelihood(row, record),
     }
 
 
@@ -379,8 +445,10 @@ class ModelData:
     See ``prepare_model_data()`` for ``training_start`` and ``training_end``.
     ``daily_dates`` also includes initialization history. ``aligned_observations``
     shows model positions and likelihood flags; regular count grids include
-    initialization and absent cells. Changes to public dictionaries or tables do
-    not alter the stored preparation records.
+    initialization and absent cells. Supplied values remain visible even when
+    reporting is unavailable and they are excluded from fitting.
+    Changes to public dictionaries or tables do not alter the stored preparation
+    records.
     """
 
     model_kwargs: dict[str, object]
@@ -458,6 +526,19 @@ def prepare_model_data(
     bounds. Keep them when masking values; remove rows before preparation to
     exclude their periods. Initialization history is added before ``training_start``
     using the model's initialization length.
+
+    Reporting-adjusted counts contribute no likelihood for periods with zero
+    reporting availability. Daily availability is the reporting-delay CDF aligned
+    to the supplied cutoff; a weekly period is available if any of its days has
+    a positive reporting proportion. Fixed PMFs supplied as ``DeterministicPMF``
+    or ``DeterministicVariable`` determine these proportions. Other reporting
+    random variables are not sampled during preparation: only periods entirely
+    after the cutoff are excluded for those processes.
+
+    Unavailable counts become NaN in regular fitting arrays and are omitted from
+    irregular fitting arrays. Their original values and dates remain in
+    ``aligned_observations``, with ``used_in_likelihood=False``, and remain targets
+    for prediction. These exclusions do not change the training bounds.
     """
     if not isinstance(model, MultiSignalModel) or not isinstance(observations, Mapping):
         raise TypeError("Expected a MultiSignalModel and observation mapping")
@@ -522,6 +603,7 @@ def prepare_model_data(
         rows = supplied_rows[name]
         cutoff = data.reporting_cutoff_date
         reporting_offset = None
+        unavailable_period_ends: frozenset[date] = frozenset()
         if (
             isinstance(process, CountObservation)
             and process.right_truncation_rv is not None
@@ -531,6 +613,9 @@ def prepare_model_data(
                     f"Observation {name!r}: reporting_cutoff_date is required"
                 )
             reporting_offset = (cutoff - end).days
+            unavailable_period_ends = _unavailable_reporting_periods(
+                process, axis_start, len(daily), reporting_offset
+            )
         elif cutoff is not None:
             raise ValueError(
                 f"Observation {name!r}: reporting_cutoff_date requires reporting adjustment"
@@ -556,6 +641,7 @@ def prepare_model_data(
             reporting_offset,
             sensor_labels,
             {label: i for i, label in enumerate(sensor_labels)},
+            unavailable_period_ends,
         )
         records.append(record)
         kwargs[name] = (

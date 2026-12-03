@@ -25,12 +25,14 @@ from pyrenew.latent import (
 from pyrenew.model import MultiSignalModel
 from pyrenew.modeldata import (
     ModelData,
+    ObservationData,
     SubpopulationData,
     prepare_model_data,
     read_observations_from_frame,
 )
 from pyrenew.observation import (
     HierarchicalNormalNoise,
+    NegativeBinomialNoise,
 )
 from pyrenew.randomvariable import DistributionalVariable, VectorizedVariable
 from pyrenew.time import MMWR_WEEK
@@ -53,6 +55,57 @@ def random_walk(name: str, sd: float) -> RandomWalk:
 
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.mark.parametrize("negative_binomial", [False, True])
+def test_fit_with_unavailable_reports(
+    modeldata_model_factory: Callable[..., MultiSignalModel], negative_binomial: bool
+) -> None:
+    """Fit explicit unavailable zeros and predict complete counts for those dates."""
+    model = modeldata_model_factory(reporting=True)
+    process = model.observations["counts"]
+    process.right_truncation_rv = DeterministicPMF(
+        "reporting", jnp.array([0.0, 0.5, 0.5])
+    )
+    if negative_binomial:
+        process.noise = NegativeBinomialNoise(
+            DeterministicVariable("concentration", 5.0)
+        )
+    data = prepare_model_data(
+        model,
+        {
+            "counts": ObservationData(
+                ["2026-01-04", "2026-01-05", "2026-01-06", "2026-01-07"],
+                [4, 0, 0, 0],
+                reporting_cutoff_date="2026-01-06",
+            )
+        },
+    )
+    model.run(
+        num_warmup=20,
+        num_samples=10,
+        rng_key=jax.random.key(42),
+        mcmc_args={"progress_bar": False},
+        population_size=1000,
+        **data.model_kwargs,
+    )
+    for gradient in jax.tree.leaves(model.mcmc.last_state.z_grad):
+        assert np.all(np.isfinite(gradient))
+    request = data.for_prediction(end_date="2026-01-09")
+    samples = model.posterior_predictive(
+        rng_key=jax.random.key(43),
+        numpyro_predictive_args={"return_sites": request.return_sites},
+        population_size=1000,
+        **request.model_kwargs,
+    )
+    frame = request.to_frame(samples)
+    unavailable = frame.filter(
+        pl.col("period_end").is_in([date(2026, 1, 6), date(2026, 1, 7)])
+        & (pl.col("quantity") == "predicted")
+    )
+    assert unavailable.height == 20
+    assert np.all(unavailable["value"].to_numpy() > 0)
+    assert frame["period_end"].max() == date(2026, 1, 9)
 
 
 def hospital_ed() -> tuple[MultiSignalModel, ModelData, int, date]:

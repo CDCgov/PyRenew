@@ -182,9 +182,9 @@ def test_signals_with_different_reporting_cutoffs(
         model,
         {
             "counts": ObservationData(
-                ["2026-01-04", "2026-01-05"],
-                [1, 2],
-                subpopulations=labels,
+                ["2026-01-04", "2026-01-05", "2026-01-07"],
+                [1, 2, 0],
+                subpopulations=["A", "B", "A"] if subpop else None,
                 reporting_cutoff_date="2026-01-05",
             ),
             "later": ObservationData(
@@ -199,6 +199,13 @@ def test_signals_with_different_reporting_cutoffs(
     assert data.training_end == date(2026, 1, 7)
     assert data.model_kwargs["counts"]["right_truncation_offset"] == -2
     assert data.model_kwargs["later"]["right_truncation_offset"] == 1
+    supplied = data.aligned_observations.filter(pl.col("source_row").is_not_null())
+    assert supplied.filter(pl.col("observation") == "counts")[
+        "used_in_likelihood"
+    ].to_list() == [True, True, False]
+    assert supplied.filter(pl.col("observation") == "later")[
+        "used_in_likelihood"
+    ].to_list() == [True, True]
     with numpyro.handlers.seed(rng_seed=1), numpyro.handlers.trace() as trace:
         model.sample(population_size=1000, **data.model_kwargs)
     np.testing.assert_array_equal(

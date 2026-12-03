@@ -279,7 +279,10 @@ class ObservationData:
         have reporting proportion ``reporting_delay_pmf[0]``. This date need
         not appear among the observation dates. Required for reporting-adjusted
         counts. Use ``dataclasses.replace(data, reporting_cutoff_date=...)`` to
-        set it after reading.
+        set it after reading. Preparation excludes counts for periods with no
+        reporting available; their original values remain visible in
+        ``aligned_observations``. See ``prepare_model_data()`` for fixed and
+        estimated reporting-PMF behavior.
 
     Notes
     -----
