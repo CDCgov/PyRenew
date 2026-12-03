@@ -60,21 +60,23 @@ $$
   \lambda(t) = F(k_t) \cdot \mu(t)
 $$
 
-where $F$ is the CDF of the reporting delay and $k_t$ is the number of days between timepoint $t$ and the **data pull date** (the date on which the dataset was extracted from the surveillance system).
-Concretely, let $T$ denote the last observation day and let $\text{offset} = \text{data pull date} - T$ be the number of additional days between day $T$ and the data pull (the `right_truncation_offset` parameter).
+where $F$ is the CDF of the reporting delay and $k_t$ is the number of days between timepoint $t$ and the **reporting cutoff**.
+The cutoff is the caller-supplied reporting reference date: events occurring on this date have reporting proportion `reporting_delay_pmf[0]`.
+Concretely, let $T$ denote the final day of the shared model axis and let $\text{offset} = \text{reporting cutoff} - T$ be the signed number of days from day $T$ to the cutoff (the `right_truncation_offset` parameter).
 Then:
 
 $$
-  k_t = (T - t) + \text{offset} = (T - t) + (\text{data pull date} - T) = \text{data pull date} - t
+  k_t = (T - t) + \text{offset} = (T - t) + (\text{reporting cutoff} - T) = \text{reporting cutoff} - t
 $$
 
-Because $k_t$ depends only on the data pull date and the timepoint $t$, its behavior is straightforward: timepoints far in the past (small $t$) have large $k_t$, so $F(k_t) \approx 1$ and counts are fully reported.
-Recent timepoints (large $t$, close to the data pull date) have small $k_t$ and $F(k_t) < 1$, reducing the predicted counts to reflect incomplete reporting.
+Because $k_t$ depends only on the reporting cutoff and the timepoint $t$, its behavior is straightforward: timepoints far in the past (small $t$) have large $k_t$, so $F(k_t) \approx 1$ and counts are fully reported.
+Recent timepoints (large $t$, close to the reporting cutoff) have small $k_t$ and $F(k_t) < 1$, reducing the predicted counts to reflect incomplete reporting.
+For timepoints after the reporting cutoff, $k_t < 0$ and $F(k_t) = 0$.
 
 ## Reporting delay and proportion already reported
 
 The reporting delay PMF specifies how quickly events are reported.
-Given this PMF and the number of days between each timepoint and the data pull date, `compute_prop_already_reported` returns the proportion of events already reported at each timepoint.
+Given this PMF and the number of days between each timepoint and the reporting cutoff, `compute_prop_already_reported` returns the proportion of events already reported at each timepoint.
 
 ```{python}
 #| label: reporting-delay-pmf
@@ -106,9 +108,11 @@ delay_df = pd.DataFrame({"day": days_pmf, "probability": np.array(reporting_dela
 )
 ```
 
-The `right_truncation_offset` parameter specifies how many additional days of reporting have elapsed beyond the last observation.
-An offset of 0 means the data was pulled on the same day as the last observation --- only delay-0 reports have arrived for that day.
-An offset of 3 means three additional days have passed, allowing more reports to trickle in.
+The `right_truncation_offset` parameter is the reporting cutoff minus the final day of the shared model axis, in days.
+An offset of 0 means only delay-0 reports have arrived for the final day.
+An offset of 3 means three additional reporting days have elapsed.
+An offset of -2 means the cutoff is two days before the final day: the final two days have reporting proportion zero, and earlier days use the usual reporting-delay CDF.
+The endpoint is the final day of the model axis, even when a signal's last observed day is earlier.
 
 ```{python}
 #| label: compute-proportions
@@ -323,10 +327,10 @@ In the bottom panel (right-truncated), the mean turns downward at the right edge
 
 Right-truncation adjustment is enabled by passing a `right_truncation_rv` (reporting delay PMF) at construction time and a `right_truncation_offset` at sample time.
 
-  | Parameter                 | Where       | Purpose                                     |
-  | ------------------------- | ----------- | ------------------------------------------- |
-  | `right_truncation_rv`     | Constructor | Reporting delay PMF                         |
-  | `right_truncation_offset` | `sample()`  | Days between last observation and data pull |
+  | Parameter                 | Where       | Purpose                                            |
+  | ------------------------- | ----------- | -------------------------------------------------- |
+  | `right_truncation_rv`     | Constructor | Reporting delay PMF                                |
+  | `right_truncation_offset` | `sample()`  | Reporting cutoff minus final day of the model axis |
 
 When either is `None`, the adjustment is disabled and the process behaves identically to one without right-truncation.
 This makes it straightforward to compare models with and without the adjustment, or to supply the reporting delay as either a fixed PMF or an inferred distribution.
