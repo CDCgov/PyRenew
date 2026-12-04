@@ -153,7 +153,7 @@ prop_df["offset"] = pd.Categorical(
     p9.ggplot(prop_df, p9.aes(x="day", y="proportion", color="offset"))
     + p9.geom_line(size=1)
     + p9.geom_point(size=2)
-    + p9.scale_color_manual(values=["#e41a1c", "#377eb8", "#4daf4a"])
+    + p9.scale_color_manual(values=["#0072B2", "#D55E00", "#009E73", "#CC79A7"])
     + p9.ylim(0, 1.05)
     + p9.labs(
         x="Day",
