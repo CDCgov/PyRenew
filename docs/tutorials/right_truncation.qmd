@@ -152,15 +152,25 @@ For example, if 100 visits are expected on each date, we expect reports for 90 o
 
 ## From infections to reported counts
 
-PyRenew calculates expected reported ED counts in two steps.
+PyRenew calculates expected counts in two steps.
 
 First, it applies the infection-to-visit delay distribution and ascertainment rate to the infection trajectory.
 This produces the expected number of ED visits occurring on each date throughout the observation period, assuming complete reporting:
 
 $$
-  \mu(t) = \alpha \sum_s I(t-s)\,\pi(s).
+  \mu(t) = \alpha \sum_{s=0}^{S} I(t-s)\,\pi(s).
 $$
 
+where
+
+- $\mu(t)$ is the expected number of counts on day $t$
+- $\alpha$ is the **ascertainment rate** on day $t$, the probability that a potential event is observed
+- $I(t-s)$ is the number of incident (new) infections on day $t-s$
+- $\pi(s)$ is the infection-to-observation delay distribution which finite support over lags $s = 0, \dots, S$ and satisfies
+
+$$
+  \sum_{s=0}^{S} \pi_s = 1, \qquad \pi_s \ge 0.
+$$
 Second, it accounts for reporting completeness as of the reporting reference date.
 For each visit date, it multiplies the expected count by the proportion expected to have been reported:
 
