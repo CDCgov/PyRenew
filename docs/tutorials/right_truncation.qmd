@@ -67,8 +67,6 @@ $$
 $$
 where $k_t$ is the number of days between event date t and the final observation date, and $F(k_t)$ is the proportion expected to have been reported within that time.
 
-
-
 ## Reporting delay and proportion already reported
 
 The reporting delay PMF specifies how quickly events are reported.
