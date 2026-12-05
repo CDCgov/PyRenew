@@ -22,325 +22,473 @@ jupyter:
 #| output: false
 
 import jax.numpy as jnp
+import jax.random as random
 import numpy as np
 import numpyro
+import numpyro.distributions as dist
 import pandas as pd
-
-from pyrenew.observation import PopulationCounts, NegativeBinomialNoise
-from pyrenew.deterministic import DeterministicVariable, DeterministicPMF
-from pyrenew.convolve import compute_prop_already_reported
-from pyrenew import datasets
-
 import plotnine as p9
-from plotnine.exceptions import PlotnineWarning
-import warnings
+from numpyro.infer import init_to_median
 
-warnings.filterwarnings("ignore", category=PlotnineWarning)
+from pyrenew.deterministic import DeterministicPMF, DeterministicVariable
+from pyrenew.latent import PopulationInfections, RandomWalk
+from pyrenew.model import MultiSignalModel, PyrenewBuilder
+from pyrenew.observation import NegativeBinomialNoise, PopulationCounts
+from pyrenew.randomvariable import DistributionalVariable
 
 from _tutorial_theme import theme_tutorial
 ```
 
-Right-truncation occurs when recent observations are incomplete because not all events have been reported yet.
-In hospital surveillance, an admission that occurred $d$ days ago may not yet appear in the data if the reporting delay exceeds $d$ days.
-Ignoring this produces a spurious decline in recent counts.
+Right-truncation occurs when recent count observations are incomplete because not all events have been reported yet.
+For example, if the data is a record of the number of daily emergency department (ED) visits, a visit that occurred $d$ days ago may not yet appear in the data if its reporting delay exceeds $d$ days.
+Ignoring these reporting delays can make recent visits appear to decline, leading a model to underestimate $\mathcal{R}(t)$, the time-varying reproduction number.
 
-PyRenew's observation equation defines the expected observation count as:
+The **reporting delay** is the time from an observed event to its appearance in the data system.
+Reporting completeness depends on the **reporting reference date**: the calendar date as of which reports are available.
 
-$$
-  \mu(t) = \alpha \sum_{s} I(t-s) \, \pi(s)
-$$
+In this tutorial, we use a simulated series of daily ED visits from May 1 through June 1, where June 1 is the reporting reference date.
+Visits occurring on June 1 have had zero days to be reported, while visits occurring on May 31 have had one day.
 
-where $\alpha$ is the ascertainment rate and $\pi(s)$ is the infection-to-observation delay distribution.
+## Reporting delay distribution
 
-Right-truncation introduces a second delay: the **reporting delay**, which is the time from the clinical event to its appearance in the data system.
-PyRenew models this as a multiplicative adjustment applied after the delay convolution.
-The predicted observation rate becomes:
+The reporting-delay distribution is used to calculate how complete each day's count is expected to be.
+Suppose 40% of visits are reported on the day they occur, 30% the following day, 20% two days later, and 10% three days later.
+The reporting-delay probability mass function (PMF) is `[0.4, 0.3, 0.2, 0.1]`.
+Its four entries represent delays of zero through three days.
 
-$$
-  \lambda(t) = F(k_t) \cdot \mu(t)
-$$
-
-Here, $F$ is the CDF of the reporting delay, and $k_t$ is the number of days from event date t to a caller-supplied reporting reference date.
-Events occurring on the reference date have reporting proportion `reporting_delay_pmf[0]`.
-
-To apply these proportions, PyRenew needs to locate the reference date relative to the dates being modeled.
-PyRnew constructs a shared daily timeline from the supplied observation dates across all observation data sources.
-Each source can have its own reporting reference date, which may fall before, on, or after the final day of that timeline.
-PyRenew expresses this relationship as the **right truncation offset**.
-If T is the final day of the shared model timeline, then:
-
-$$
-  \text{offset} = \text{reference date} - T
-$$
-
-For an event on date t, its reporting age is therefore:
-
-$$
-  k_t = (T - t) + \text{offset} = \text{reference date} - t
-$$
-
-## Reporting delay and proportion already reported
-
-The reporting delay PMF specifies how quickly events are reported.
-Given this PMF and the number of days between each timepoint and the reference date, `compute_prop_already_reported` returns the proportion of events already reported at each timepoint.
+The diagram represents ten hypothetical visits on each of four visit dates.
+Each dot is positioned under the date its report arrives: four on the visit date, three the next day, two the day after that, and one three days later.
+Filled dots represent reports available by June 1; hollow dots represent reports arriving later.
+The row labels show how many of the ten visits have been reported by the reference date.
 
 ```{python}
 #| label: reporting-delay-pmf
 
-reporting_delay_pmf = jnp.array([0.4, 0.3, 0.15, 0.08, 0.04, 0.02, 0.01])
+reporting_delay_pmf = jnp.array([0.4, 0.3, 0.2, 0.1])
+reference_date = pd.Timestamp("2026-06-01")
+visit_dates = pd.date_range(end=reference_date, periods=4, freq="D")
+reports_per_delay = np.rint(10 * np.asarray(reporting_delay_pmf)).astype(int)
+dot_rows: list[dict[str, object]] = []
 
-days_pmf = np.arange(len(reporting_delay_pmf))
-cdf = np.cumsum(np.array(reporting_delay_pmf))
-mean_delay = float(np.sum(days_pmf * reporting_delay_pmf))
-print(f"Reporting delay PMF support: 0 to {len(reporting_delay_pmf) - 1} days")
-print(f"Mean reporting delay: {mean_delay:.1f} days")
-print(f"CDF: {np.round(cdf, 2)}")
+for row, visit_date in enumerate(visit_dates):
+    for delay, n_reports in enumerate(reports_per_delay):
+        report_date = visit_date + pd.Timedelta(days=delay)
+        reported = report_date <= reference_date
+        for dot in range(n_reports):
+            dot_offset = (dot - (n_reports - 1) / 2) * 0.16
+            dot_rows.append(
+                {
+                    "visit_date": visit_date,
+                    "report_date": report_date,
+                    "dot_date": report_date + pd.Timedelta(days=dot_offset),
+                    "row": len(visit_dates) - 1 - row,
+                    "reported": reported,
+                    "status": "Reported by June 1" if reported else "Reported later",
+                }
+            )
+
+dot_df = pd.DataFrame(dot_rows)
+reported_counts = dot_df.groupby("visit_date")["reported"].sum()
+row_labels = [
+    f"{visit_date:%b %d}\n{reported_counts.loc[visit_date]}/10 reported"
+    for visit_date in visit_dates
+]
+report_dates = pd.date_range(visit_dates[0], reference_date + pd.Timedelta(days=3))
 ```
 
 ```{python}
 #| label: plot-reporting-delay
 
-delay_df = pd.DataFrame({"day": days_pmf, "probability": np.array(reporting_delay_pmf)})
-
 (
-    p9.ggplot(delay_df, p9.aes(x="day", y="probability"))
-    + p9.geom_col(fill="steelblue", alpha=0.7, color="black")
+    p9.ggplot(dot_df, p9.aes(x="dot_date", y="row", fill="status"))
+    + p9.geom_vline(
+        xintercept=reference_date + pd.Timedelta(hours=12),
+        color="#e41a1c",
+        linetype="dashed",
+        size=0.7,
+    )
+    + p9.geom_point(shape="o", size=3.8, stroke=0.8, color="steelblue")
+    + p9.scale_fill_manual(
+        values={"Reported by June 1": "steelblue", "Reported later": "white"},
+        breaks=["Reported by June 1", "Reported later"],
+    )
+    + p9.scale_x_datetime(breaks=report_dates, date_labels="%b %d")
+    + p9.scale_y_continuous(
+        breaks=list(range(len(visit_dates))),
+        labels=row_labels[::-1],
+        limits=(-0.5, len(visit_dates) - 0.5),
+    )
     + p9.labs(
-        x="Days from event to report",
-        y="Probability",
-        title="Reporting Delay Distribution",
+        x="Date the report arrives",
+        y="ED visit date",
+        fill="",
+        title="When ED Visits Appear in the Data",
+        caption="Dashed line: reports available through June 1. Each dot represents one visit.\nThe 4–3–2–1 split illustrates expected proportions, not an exact outcome for every ten visits.",
     )
     + theme_tutorial
-)
-```
-
-`compute_prop_already_reported()` takes three arguments: the reporting-delay PMF, the number of daily timepoints, and argument `right_truncation_offset` which is the reporting reference date minus the final date represented by those timepoints, in days.
-
-- An offset of 0 means only delay-0 reports have arrived for the final day.
-- An offset of 3 means three additional reporting days have elapsed.
-- An offset of -2 means the reference date is two days before the final day: the final two days have reporting proportion zero, and earlier days use the usual reporting-delay CDF.
-
-```{python}
-#| label: compute-proportions
-
-n_example = 20
-offsets = [-2, 0, 2, 4]
-
-prop_results = []
-for offset in offsets:
-    prop = compute_prop_already_reported(reporting_delay_pmf, n_example, offset)
-    for i in range(n_example):
-        prop_results.append(
-            {
-                "day": i,
-                "proportion": float(prop[i]),
-                "offset": f"offset = {offset}",
-            }
-        )
-```
-
-```{python}
-#| label: plot-proportions
-
-prop_df = pd.DataFrame(prop_results)
-prop_df["offset"] = pd.Categorical(
-    prop_df["offset"],
-    categories=[f"offset = {o}" for o in offsets],
-    ordered=True,
-)
-
-(
-    p9.ggplot(prop_df, p9.aes(x="day", y="proportion", color="offset"))
-    + p9.geom_line(size=1)
-    + p9.geom_point(size=2)
-    + p9.scale_color_manual(values=["#0072B2", "#D55E00", "#009E73", "#CC79A7"])
-    + p9.ylim(0, 1.05)
-    + p9.labs(
-        x="Day",
-        y="Proportion Already Reported",
-        title="Right-Truncation Adjustment by Offset",
-        color="",
+    + p9.theme(
+        figure_size=(10, 4.5),
+        legend_position="bottom",
+        panel_grid_minor=p9.element_blank(),
     )
-    + theme_tutorial
 )
 ```
 
-With offset 0, the most recent days are substantially underreported.
-Larger offsets mean more time has elapsed for reports to arrive, shifting the truncation window forward.
+To find the proportion reported by June 1, we add the probabilities for all delays that could have elapsed since each visit date.
+For visits on May 31, both same-day and next-day reports can have arrived, giving a reporting proportion of 40% + 30% = 70%.
+This cumulative sum is the reporting-delay cumulative distribution function (CDF).
 
-## Observation process with and without right-truncation
+  | Visit date        | Days available for reporting | Expected proportion reported |
+  | ----------------- | ---------------------------: | ---------------------------: |
+  | May 29 or earlier |                    3 or more |                         100% |
+  | May 30            |                            2 |                          90% |
+  | May 31            |                            1 |                          70% |
+  | June 1            |                            0 |                          40% |
 
-We construct two `PopulationCounts` observation processes: one without right-truncation (the default) and one with a `right_truncation_rv` that supplies the reporting delay PMF.
+Earlier visits have had more time to be reported, so their expected reporting completeness is higher.
+
+To calculate the expected count reported by June 1, multiply the expected total visits for each visit date by that date's reporting proportion.
+For example, if 100 visits are expected on each date, we expect reports for 90 of the May 30 visits, 70 of the May 31 visits, and 40 of the June 1 visits to be available by June 1.
+
+## From infections to reported counts
+
+PyRenew calculates expected counts in two steps.
+
+First, it applies the infection-to-visit delay distribution and ascertainment rate to the infection trajectory.
+This produces the expected number of ED visits occurring on each date throughout the observation period, assuming complete reporting:
+
+$$
+  \mu(t) = \alpha \sum_{s=0}^{S} I(t-s)\,\pi(s).
+$$
+
+where
+
+- $\mu(t)$ is the expected number of counts on day $t$
+- $\alpha$ is the **ascertainment rate** on day $t$, the probability that a potential event is observed
+- $I(t-s)$ is the number of incident (new) infections on day $t-s$
+- $\pi(s)$ is the infection-to-observation delay distribution which finite support over lags $s = 0, \dots, S$ and satisfies
+
+$$
+  \sum_{s=0}^{S} \pi_s = 1, \qquad \pi_s \ge 0.
+$$
+Second, it accounts for reporting completeness as of the reporting reference date.
+For each visit date, it multiplies the expected count by the proportion expected to have been reported:
+
+$$
+  \lambda(t) = F(k_t)\,\mu(t),
+$$
+
+where $k_t$ is the number of days from visit date t to the reporting reference date.
+Therefore $\mu(t)$ is the expected total number of visits *occurring* on date $t$ while $\lambda(t)$ is the expected number of those visits *reported* by the reference date.
+
+We construct a `PopulationCounts` observation process with the reporting-delay PMF supplied through `right_truncation_rv`.
+For this example, we use an infection-to-ED-visit PMF covering delays of zero through four days and an ascertainment rate of 5%.
+These values illustrate the calculation; they are not estimates from surveillance data.
 
 ```{python}
-#| label: create-processes
+#| label: create-process
 
-hosp_delay_pmf = jnp.array(
-    datasets.load_example_infection_admission_interval()["probability_mass"].to_numpy()
-)
-delay_rv = DeterministicPMF("inf_to_hosp_delay", hosp_delay_pmf)
-ihr_rv = DeterministicVariable("ihr", 0.01)
-concentration_rv = DeterministicVariable("concentration", 10.0)
+infection_to_ed_pmf = jnp.array([0.0, 0.1, 0.3, 0.4, 0.2])
 
-process_no_trunc = PopulationCounts(
-    name="hosp_no_trunc",
-    ascertainment_rate_rv=ihr_rv,
-    delay_distribution_rv=delay_rv,
-    noise=NegativeBinomialNoise(concentration_rv),
-)
-
-process_with_trunc = PopulationCounts(
-    name="hosp_trunc",
-    ascertainment_rate_rv=ihr_rv,
-    delay_distribution_rv=delay_rv,
-    noise=NegativeBinomialNoise(concentration_rv),
+ed_process = PopulationCounts(
+    name="ed_visits",
+    ascertainment_rate_rv=DeterministicVariable("ed_ascertainment", 0.05),
+    delay_distribution_rv=DeterministicPMF("infection_to_ed", infection_to_ed_pmf),
+    noise=NegativeBinomialNoise(DeterministicVariable("concentration", 100.0)),
     right_truncation_rv=DeterministicPMF("reporting_delay", reporting_delay_pmf),
 )
 ```
 
-We simulate an epidemic that is still growing at the end of the observation window.
+We supply an infection trajectory that grows by 4% each day.
+An earlier infection history supplies the visits occurring at the beginning of the observation window.
+We sample the observation process with and without reporting-delay adjustment, using the same infections and infection-to-visit delay distribution.
 
 ```{python}
 #| label: simulate-and-sample
 
-day_one = process_no_trunc.lookback_days()
-n_total = 80
-n_plot_days = n_total - day_one
-infections = 5000.0 * jnp.exp(0.04 * jnp.arange(n_total))
+observation_dates = pd.date_range(start="2026-05-01", end=reference_date, freq="D")
+observation_date_breaks = observation_dates[::7].union(observation_dates[-1:])
+
+n_history_days = ed_process.lookback_days()
+n_total = n_history_days + len(observation_dates)
+infections = 5000.0 * 1.04 ** jnp.arange(n_total)
 
 with numpyro.handlers.seed(rng_seed=0):
-    result_no_trunc = process_no_trunc.sample(infections=infections, obs=None)
-with numpyro.handlers.seed(rng_seed=0):
-    result_trunc = process_with_trunc.sample(
+    complete_result = ed_process.sample(
+        infections=infections, obs=None, right_truncation_offset=None
+    )
+
+with numpyro.handlers.seed(rng_seed=1):
+    reported_result = ed_process.sample(
         infections=infections, obs=None, right_truncation_offset=0
     )
+
+reporting_labels = ["Complete reporting", "Reported by June 1"]
+visit_frames: list[pd.DataFrame] = []
+for label, result in zip(reporting_labels, [complete_result, reported_result]):
+    visit_frames.append(
+        pd.DataFrame(
+            {
+                "date": observation_dates,
+                "expected": np.asarray(result.predicted[n_history_days:]),
+                "reporting": label,
+            }
+        )
+    )
+
+visit_df = pd.concat(visit_frames, ignore_index=True)
+visit_df["reporting"] = pd.Categorical(
+    visit_df["reporting"], categories=reporting_labels, ordered=True
+)
 ```
 
-The plot below overlays predicted admissions with and without right-truncation so the early agreement and late divergence are easy to see.
-
 ```{python}
-#| label: plot-predicted-comparison
-
-pred_rows = []
-for i in range(n_plot_days):
-    pred_rows.append(
-        {
-            "day": i,
-            "admissions": float(result_no_trunc.predicted[day_one + i]),
-            "type": "Complete reporting",
-        }
-    )
-    pred_rows.append(
-        {
-            "day": i,
-            "admissions": float(result_trunc.predicted[day_one + i]),
-            "type": "Right-truncated (offset=0)",
-        }
-    )
-pred_df = pd.DataFrame(pred_rows)
-pred_df["type"] = pd.Categorical(
-    pred_df["type"],
-    categories=["Complete reporting", "Right-truncated (offset=0)"],
-    ordered=True,
-)
+#| label: plot-expected-comparison
 
 (
-    p9.ggplot(pred_df, p9.aes(x="day", y="admissions", color="type", linetype="type"))
+    p9.ggplot(
+        visit_df,
+        p9.aes(x="date", y="expected", color="reporting", linetype="reporting"),
+    )
     + p9.geom_line(size=1)
     + p9.scale_color_manual(values=["steelblue", "#e41a1c"])
     + p9.scale_linetype_manual(values=["solid", "dashed"])
+    + p9.scale_x_datetime(breaks=observation_date_breaks, date_labels="%b %d")
     + p9.labs(
-        x="Day",
-        y="Predicted Admissions",
-        title="Predicted Hospital Admissions",
+        x="ED visit date",
+        y="Expected ED visits",
+        title="Expected ED Visits With and Without Reporting Delays",
         color="",
         linetype="",
+        caption="Reporting reference date: June 1, 2026. All values are simulated.",
     )
     + theme_tutorial
+    + p9.theme(legend_position="bottom")
 )
 ```
 
-The two curves agree perfectly in the early period when all reports have arrived.
-Near the right edge the truncated curve turns downward --- recent counts are depressed because reports have not yet arrived.
-Without the right-truncation adjustment, a model fit to the dashed curve would infer that the epidemic is slowing down --- a dangerous misinterpretation during an active outbreak.
+The expected counts agree through May 29, when all reporting delays in this example have elapsed.
+The expected counts reported for May 30, May 31, and June 1 are 90%, 70%, and 40% of the corresponding counts under complete reporting.
+The apparent downturn occurs even though the underlying infections continue to grow.
 
-## Sampled observations
+## Forecasting with incomplete reporting
 
-Right-truncation also affects the sampled (noisy) observations, not just the predicted means.
-The noise model draws from a distribution centered on the adjusted predictions.
+We fit two renewal models to the same simulated ED counts available on June 1.
+One accounts for reporting delays; the other treats the counts as fully reported.
+All other model settings are identical.
+
+Accounting for reporting delays changes the inferred recent infections and reproduction numbers, which become the starting point for forecasting.
+We compare the models' reconstructed and forecast expected ED visits below.
+The renewal model uses a hypothetical generation interval of one through four days and allows the log reproduction number to evolve as a random walk.
 
 ```{python}
-#| label: sample-noisy-comparison
+#| label: renewal-model
 
-n_samples = 30
-noisy_results = []
-for seed in range(n_samples):
-    with numpyro.handlers.seed(rng_seed=seed):
-        result_no = process_no_trunc.sample(infections=infections, obs=None)
-    with numpyro.handlers.seed(rng_seed=seed):
-        result_tr = process_with_trunc.sample(
-            infections=infections, obs=None, right_truncation_offset=0
+generation_interval_pmf = jnp.array([0.1, 0.3, 0.4, 0.2])
+population_size = 1_000_000
+
+
+def build_ed_renewal_model() -> MultiSignalModel:
+    """Build a renewal model for daily ED counts with an evolving reproduction number."""
+    builder = PyrenewBuilder()
+    builder.configure_latent(
+        PopulationInfections,
+        name="infections",
+        gen_int_rv=DeterministicPMF("generation_interval", generation_interval_pmf),
+        I0_rv=DistributionalVariable(
+            "initial_infections", dist.LogNormal(jnp.log(0.005), 0.5)
+        ),
+        log_rt_time_0_rv=DistributionalVariable(
+            "initial_log_rt", dist.Normal(0.0, 0.25)
+        ),
+        single_rt_process=RandomWalk(
+            innovation_sd_rv=DeterministicVariable("log_rt_step_sd", 0.1)
+        ),
+    )
+    builder.add_observation(ed_process)
+    return builder.build()
+
+
+models = {
+    "With reporting adjustment": build_ed_renewal_model(),
+    "Without reporting adjustment": build_ed_renewal_model(),
+}
+```
+
+We fit the two models to the daily observations from May 1 through June 1, accounting for reporting delays only in the first fit.
+
+```{python}
+#| label: fit-renewal-models
+
+observed_ed = jnp.asarray(reported_result.observed[n_history_days:])
+fit_offsets = {
+    "With reporting adjustment": 0,
+    "Without reporting adjustment": None,
+}
+
+for label, model in models.items():
+    model.run(
+        num_warmup=600,
+        num_samples=600,
+        rng_key=random.key(42),
+        nuts_args={"target_accept_prob": 0.95, "init_strategy": init_to_median()},
+        mcmc_args={
+            "num_chains": 2,
+            "chain_method": "sequential",
+            "progress_bar": False,
+        },
+        n_days_post_init=len(observation_dates),
+        population_size=population_size,
+        ed_visits={
+            "obs": model.pad_observations(observed_ed),
+            "right_truncation_offset": fit_offsets[label],
+        },
+    )
+```
+
+We forecast eventual, fully reported ED visits for June 2--8.
+Both models continue the same log-reproduction-number random walk from their fitted trajectories, without observations after June 1.
+We disable reporting-delay adjustment when generating predictions from both fitted models, while retaining the infection histories and reproduction numbers estimated during fitting.
+We also reconstruct the expected fully reported counts through June 1.
+
+```{python}
+#| label: forecast-ed-visits
+
+n_forecast_days = 7
+prediction_dates = pd.date_range(
+    start=observation_dates[0],
+    periods=len(observation_dates) + n_forecast_days,
+    freq="D",
+)
+prediction_date_breaks = observation_date_breaks.union(prediction_dates[-1:])
+expected_ed_samples: dict[str, np.ndarray] = {}
+
+for label, model in models.items():
+    predictions = model.posterior_predictive(
+        rng_key=random.key(43),
+        numpyro_predictive_args={"return_sites": ["ed_visits_predicted"]},
+        n_days_post_init=len(prediction_dates),
+        population_size=population_size,
+        ed_visits={"obs": None, "right_truncation_offset": None},
+    )
+    n_init = model.latent.n_initialization_points
+    expected_ed_samples[label] = np.asarray(predictions["ed_visits_predicted"])[
+        :, n_init:
+    ]
+```
+
+The vertical line in the plot marks June 1, and the shaded region is the June 2--8 forecast period.
+The dotted curve shows the simulated expected counts, continuing the 4% daily growth through June 8.
+The colored lines show posterior medians, and the bands show 90% credible intervals for expected counts.
+These intervals exclude the additional day-to-day variation of sampled observations.
+
+```{python}
+#| label: summarize-daily-samples
+
+def summarize_daily_samples(
+    samples: dict[str, np.ndarray], dates: pd.DatetimeIndex
+) -> pd.DataFrame:
+    """Summarize each model's daily draws with medians and 90% credible intervals."""
+    frames: list[pd.DataFrame] = []
+    for label, draws in samples.items():
+        lower, median, upper = np.quantile(draws, [0.05, 0.5, 0.95], axis=0)
+        frames.append(
+            pd.DataFrame(
+                {
+                    "date": dates,
+                    "lower": lower,
+                    "median": median,
+                    "upper": upper,
+                    "model": label,
+                }
+            )
         )
-    for i in range(n_plot_days):
-        noisy_results.append(
-            {
-                "day": i,
-                "admissions": float(result_no.observed[day_one + i]),
-                "type": "Complete reporting",
-                "sample": seed,
-            }
-        )
-        noisy_results.append(
-            {
-                "day": i,
-                "admissions": float(result_tr.observed[day_one + i]),
-                "type": "Right-truncated (offset=0)",
-                "sample": seed,
-            }
-        )
+    result = pd.concat(frames, ignore_index=True)
+    result["model"] = pd.Categorical(
+        result["model"], categories=list(samples), ordered=True
+    )
+    return result
 ```
 
 ```{python}
-#| label: plot-noisy-comparison
+#| label: summarize-expected-ed-forecasts
 
-noisy_df = pd.DataFrame(noisy_results)
-mean_df = noisy_df.groupby(["day", "type"])["admissions"].mean().reset_index()
+expected_ed_df = summarize_daily_samples(expected_ed_samples, prediction_dates)
+extended_infections = 5000.0 * 1.04 ** jnp.arange(n_total + n_forecast_days)
+with numpyro.handlers.seed(rng_seed=2):
+    complete_trajectory = ed_process.sample(
+        infections=extended_infections, obs=None, right_truncation_offset=None
+    )
+
+true_ed_df = pd.DataFrame(
+    {
+        "date": prediction_dates,
+        "expected": np.asarray(complete_trajectory.predicted[n_history_days:]),
+    }
+)
+```
+
+```{python}
+#| label: plot-expected-ed-forecasts
 
 (
-    p9.ggplot(noisy_df, p9.aes(x="day", y="admissions"))
-    + p9.geom_line(p9.aes(group="sample"), alpha=0.2, size=0.4, color="steelblue")
-    + p9.geom_line(
-        data=mean_df,
-        mapping=p9.aes(x="day", y="admissions"),
-        color="#e41a1c",
-        size=1.2,
+    p9.ggplot(
+        expected_ed_df,
+        p9.aes(x="date", y="median", color="model", linetype="model"),
     )
-    + p9.facet_wrap("~ type", ncol=1)
+    + p9.annotate(
+        "rect",
+        xmin=reference_date,
+        xmax=prediction_dates[-1] + pd.Timedelta(hours=12),
+        ymin=-np.inf,
+        ymax=np.inf,
+        fill="gray",
+        alpha=0.08,
+    )
+    + p9.geom_ribbon(
+        p9.aes(ymin="lower", ymax="upper", fill="model"),
+        color=None,
+        linetype="solid",
+        alpha=0.15,
+        show_legend=False,
+    )
+    + p9.geom_line(
+        data=true_ed_df,
+        mapping=p9.aes(x="date", y="expected"),
+        inherit_aes=False,
+        color="black",
+        linetype="dotted",
+        size=0.7,
+    )
+    + p9.geom_vline(
+        xintercept=reference_date, color="gray", linetype="dashed", size=0.7
+    )
+    + p9.geom_line(size=1)
+    + p9.scale_color_manual(values=["steelblue", "#e41a1c"])
+    + p9.scale_fill_manual(values=["steelblue", "#e41a1c"])
+    + p9.scale_linetype_manual(values=["solid", "dashed"])
+    + p9.scale_x_datetime(breaks=prediction_date_breaks, date_labels="%b %d")
     + p9.labs(
-        x="Day",
-        y="Hospital Admissions",
-        title="Sampled Observations:\nWith vs. Without Right-Truncation",
+        x="ED visit date",
+        y="Expected ED visits",
+        color="",
+        linetype="",
+        title="Reconstructed and Forecast Expected ED Visits",
+        caption="Shading: forecast period. Dotted curve: simulated expected counts.\nLines and 90% bands describe expected fully reported counts, excluding observation noise.",
     )
     + theme_tutorial
+    + p9.theme(legend_position="bottom")
 )
 ```
 
-The red line is the mean across samples.
-In the top panel (complete reporting), the mean tracks the growing epidemic.
-In the bottom panel (right-truncated), the mean turns downward at the right edge --- a spurious decline caused entirely by incomplete reporting.
+The model fitted without reporting adjustment carries its inferred decline in transmission into a forecast of declining ED visits.
+The adjusted model continues to forecast growth, although the expected counts remain uncertain.
+In this realization, its median forecast grows faster than the simulated expected counts, which remain within the forecast credible band.
+The difference comes from how each model interpreted the same incomplete observations during fitting; there is no separate upward correction applied to the forecast.
 
 ## Summary
 
-Right-truncation adjustment is enabled by passing a `right_truncation_rv` (reporting delay PMF) at construction time and a `right_truncation_offset` at sample time.
-
-  | Argument                  | Where       | Purpose                                          |
-  | ------------------------- | ----------- | ------------------------------------------------ |
-  | `right_truncation_rv`     | Constructor | Reporting delay PMF                              |
-  | `right_truncation_offset` | `sample()`  | Reference date minus final day of the model axis |
-
-When either is `None`, the adjustment is disabled and the process behaves identically to one without right-truncation.
-This makes it straightforward to compare models with and without the adjustment, or to supply the reporting delay as either a fixed PMF or an inferred distribution.
-
-In practice, right-truncation adjustment should be enabled when **fitting** to observed data, so the model correctly attributes low recent counts to incomplete reporting rather than a true decline.
-However, it should be **disabled when forecasting**: future timepoints have not yet occurred, so there is no reporting delay to account for --- applying the adjustment would nonsensically shrink forecasted counts toward zero.
-A typical workflow is to fit with `right_truncation_offset` set to the actual offset, then generate forecasts with `right_truncation_offset=None`.
+Reporting delays make recent count observations incomplete, producing right-truncated data.
+To account for them, supply the reporting-delay distribution through the `right_truncation_rv` parameter when constructing a `CountObservation` process.
+PyRenew uses this distribution and the reporting reference date to adjust expected counts for incomplete reporting.
+This helps the model distinguish missing reports from declining infections, improving the basis for short-term forecasts.
