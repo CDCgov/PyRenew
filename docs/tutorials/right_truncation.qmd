@@ -40,9 +40,13 @@ warnings.filterwarnings("ignore", category=PlotnineWarning)
 from _tutorial_theme import theme_tutorial
 ```
 
-Right-truncation occurs when recent observations are incomplete because not all events have been reported yet.
+Right-truncation occurs when recent count observations are incomplete because not all events have been reported yet.
 In hospital surveillance, an admission that occurred $d$ days ago may not yet appear in the data if the reporting delay exceeds $d$ days.
-Ignoring this produces a spurious decline in recent counts.
+Ignoring these reporting delays can make recent admissions appear to decline, leading the model to underestimate $\mathcal{R}(t)$, the time-varying reproduction number.
+
+Reporting completeness depends on when the data were available.
+We call the calendar date as of which reports are available the **reporting reference date**.
+For example, in data available as of June 1, events occurring on May 31 have had one day to be reported, while events occurring on May 30 have had two days.
 
 PyRenew's observation equation defines the expected observation count as:
 
@@ -53,31 +57,17 @@ $$
 where $\alpha$ is the ascertainment rate and $\pi(s)$ is the infection-to-observation delay distribution.
 
 Right-truncation introduces a second delay: the **reporting delay**, which is the time from the clinical event to its appearance in the data system.
-PyRenew models this as a multiplicative adjustment applied after the delay convolution.
+The reporting-delay distribution determines the expected proportion reported for each event date.
+
+PyRenew models right truncation as a multiplicative adjustment applied after the observation delay convolution.
 The predicted observation rate becomes:
 
 $$
   \lambda(t) = F(k_t) \cdot \mu(t)
 $$
+where $k_t$ is the number of days between event date t and the final observation date, and $F(k_t)$ is the proportion expected to have been reported within that time.
 
-Here, $F$ is the CDF of the reporting delay, and $k_t$ is the number of days from event date t to a caller-supplied reporting reference date.
-Events occurring on the reference date have reporting proportion `reporting_delay_pmf[0]`.
 
-To apply these proportions, PyRenew needs to locate the reference date relative to the dates being modeled.
-PyRnew constructs a shared daily timeline from the supplied observation dates across all observation data sources.
-Each source can have its own reporting reference date, which may fall before, on, or after the final day of that timeline.
-PyRenew expresses this relationship as the **right truncation offset**.
-If T is the final day of the shared model timeline, then:
-
-$$
-  \text{offset} = \text{reference date} - T
-$$
-
-For an event on date t, its reporting age is therefore:
-
-$$
-  k_t = (T - t) + \text{offset} = \text{reference date} - t
-$$
 
 ## Reporting delay and proportion already reported
 
@@ -114,17 +104,11 @@ delay_df = pd.DataFrame({"day": days_pmf, "probability": np.array(reporting_dela
 )
 ```
 
-`compute_prop_already_reported()` takes three arguments: the reporting-delay PMF, the number of daily timepoints, and argument `right_truncation_offset` which is the reporting reference date minus the final date represented by those timepoints, in days.
-
-- An offset of 0 means only delay-0 reports have arrived for the final day.
-- An offset of 3 means three additional reporting days have elapsed.
-- An offset of -2 means the reference date is two days before the final day: the final two days have reporting proportion zero, and earlier days use the usual reporting-delay CDF.
-
 ```{python}
 #| label: compute-proportions
 
 n_example = 20
-offsets = [-2, 0, 2, 4]
+offsets = [0, 2, 4]
 
 prop_results = []
 for offset in offsets:

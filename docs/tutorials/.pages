@@ -6,6 +6,6 @@ nav:
   - latent_mobility_infections.md
   - observation_processes_counts.md
   - observation_processes_measurements.md
-  - right_truncation.md
+  - right_truncation_v2.md
   - day_of_week_effects.md
   - ascertainment.md
