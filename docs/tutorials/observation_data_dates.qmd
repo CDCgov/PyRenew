@@ -60,23 +60,17 @@ from pyrenew.modeldata import *
 ## Overview
 
 A PyRenew multi-signal model estimates $\mathcal{R}(t)$ given data from one or more observation processes.
-This tutorial shows how dated observational data is assembled into the inputs to a PyRenew MultiSignalModel for model fitting and forecasting
-using the classes and methods in PyRenew submodule `modeldata`.
+This tutorial shows how dated observational data is assembled into the inputs to a PyRenew MultiSignalModel for model fitting and forecasting using the classes and methods in PyRenew submodule `modeldata`.
 
-When running a multi-signal model on the latest available data from multiple sources of observational data,
-one challenge is that the available datasets do not all cover exactly the same set of start and end dates.
-For example,  a weekly set of event counts covering a 90 day period, may account for the a week that started before the beginning of that 90-day period
-and may not include a few days at the end of that period.
+When running a multi-signal model on the latest available data from multiple sources of observational data, one challenge is that the available datasets do not all cover exactly the same set of start and end dates.
+For example, a weekly set of event counts covering a 90 day period, may account for the a week that started before the beginning of that 90-day period and may not include a few days at the end of that period.
 A second challenge is that for recent or live data, reports for the most recent days or weeks may be low or missing because of reporting lags.
 Correcting for reporting delays is covered more fully in [Right-truncation adjustment for count data](right-truncation.md)
 
-The submodule `pyrenew.modeldata` is responsible for preparing dated observation data
-for `CountObservation` and `MeasurementObservation` processes.
+The submodule `pyrenew.modeldata` is responsible for preparing dated observation data for `CountObservation` and `MeasurementObservation` processes.
 A PyRenew `MultiSignalModel` constructs a shared daily timeline from the supplied observation dates across all observation data sources.
 We call this timeline the **model time axis**: it is the daily axis used by the renewal equation and delay convolutions.
-The classes and methods in `pyrenew.modeldata` align the dated observations to the shared model timeline,
-handle missing observations, and map population and sensor labels to model indices.
-
+The classes and methods in `pyrenew.modeldata` align the dated observations to the shared model timeline, handle missing observations, and map population and sensor labels to model indices.
 
 ## Example dataset:  3 signals, January 1 - March 31, 2026
 
@@ -121,7 +115,7 @@ def first_and_last_rows(data: pl.DataFrame) -> pd.DataFrame:
 
 ### Hospital addmissions, weekly totals
 
-Each hospital row contains a count for a complete Sunday–Saturday week, labeled by its Saturday `weekendingdate`.
+Each hospital row contains a count for a complete Sunday--Saturday week, labeled by its Saturday `weekendingdate`.
 
 ```{python}
 #| label: inspect-hospital-observations
@@ -166,11 +160,11 @@ When preparing inputs for the wastewater model, we will take their natural logar
 
 All three tables have `as_of=2026-03-31`, but their observation dates cover different periods:
 
-| Signal | Number of observations | First observation | Last observation |
-| --- | ---: | --- | --- |
-| Hospital admissions | 12 weekly counts | Week ending January 3 | Week ending March 21 |
-| ED visits | 89 daily counts | January 1 | March 30 |
-| Wastewater | 21 measurements | January 5 | March 27 |
+  | Signal              | Number of observations | First observation     | Last observation     |
+  | ------------------- | ---------------------: | --------------------- | -------------------- |
+  | Hospital admissions |       12 weekly counts | Week ending January 3 | Week ending March 21 |
+  | ED visits           |        89 daily counts | January 1             | March 30             |
+  | Wastewater          |        21 measurements | January 5             | March 27             |
 
 ### Align the signals on one daily timeline
 
@@ -378,7 +372,3 @@ At the right edge, hospital data end on March 21 and wastewater samples end on M
 The shared window therefore contains dates with ED observations but no hospital or wastewater observation.
 The March 31 snapshot date identifies when the data were available; it does not by itself extend the shared observation window.
 The December and April margins are shown only to make the boundaries visible.
-
-
-
-
