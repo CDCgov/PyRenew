@@ -79,7 +79,6 @@ We use three synthetic datasets for a fictional population of one million people
 The synthetic data files have separate columns for the observation date, value, and "as_of" date, which is the date of data collection.
 They are Polars data frames, with dates already parsed.
 
-
 ```{python}
 #| label: load-example-observations
 
@@ -94,8 +93,7 @@ wastewater = tables["wastewater"]
 Using a March 31 snapshot of each dataset, we will make a forecast with March 31 as the forecast reference date.
 Each snapshot contains the observations available on the reference date which can differ in one of two ways:
 
-- The latest observation date differs across datasets:  hospital counts extend through the week ending March 21,
-ED counts through March 30, and wastewater measurements through March 27.
+- The latest observation date differs across datasets: hospital counts extend through the week ending March 21, ED counts through March 30, and wastewater measurements through March 27.
 - Some recorded counts are still incomplete because of reporting delays: here the most recent ED counts are still incompletely reported.
 
 The tables below show the first and last row of each dataset; `…` represents the intervening rows.
@@ -122,7 +120,7 @@ def first_and_last_rows(data: pl.DataFrame) -> pd.DataFrame:
 
 ### Hospital addmissions, weekly totals
 
-Each hospital row contains the admission count for a Sunday–Saturday week, labeled by its Saturday weekendingdate.
+Each hospital row contains the admission count for a Sunday--Saturday week, labeled by its Saturday weekendingdate.
 The available counts run from the week ending January 3 through the week ending March 21.
 
 ```{python}
@@ -131,7 +129,6 @@ The available counts run from the week ending January 3 through the week ending 
 first_and_last_rows(hospital)
 ```
 
-
 ### ED visits, daily counts
 
 Each ED row contains the number of visits on its `date` that have been reported in this snapshot.
@@ -139,13 +136,11 @@ ED observations extend through March 30.
 Recent counts are incomplete because some visits have not yet been reported.
 We will use the snapshot's reporting reference date to account for that incompleteness when preparing the model inputs.
 
-
 ```{python}
 #| label: inspect-ed-observations
 
 first_and_last_rows(ed)
 ```
-
 
 ### Wastewater measurements, irregular collections
 
@@ -161,16 +156,13 @@ first_and_last_rows(wastewater)
 
 ## Aligning the signals to one daily timeline
 
+Across all three datasets the data-fecth date is the same everywhere: `as_of=2026-03-31`, but the observation dates cover different periods:
 
-Across all three datasets the data-fecth date is the same everywhere: `as_of=2026-03-31`,
-but the observation dates cover different periods:
-
-| Signal | Number of observations | First observation | Last observation |
-| --- | ---: | --- | --- |
-| Hospital admissions | 12 weekly counts | Week ending January 3 | Week ending March 21 |
-| ED visits | 89 daily counts | January 1 | March 30 |
-| Wastewater | 21 measurements | January 5 | March 27 |
-
+  | Signal              | Number of observations | First observation     | Last observation     |
+  | ------------------- | ---------------------: | --------------------- | -------------------- |
+  | Hospital admissions |       12 weekly counts | Week ending January 3 | Week ending March 21 |
+  | ED visits           |        89 daily counts | January 1             | March 30             |
+  | Wastewater          |        21 measurements | January 5             | March 27             |
 
 The timeline below shows the dates represented by the observations, regardless of their values.
 Each signal has its own row, with end markers showing its earliest and latest covered dates.
@@ -181,7 +173,6 @@ Dates without an observation for a signal are unobserved, not zero.
 The shared observation window runs from December 28 through March 30.
 It begins with the first day included in the hospital count for the week ending January 3, and ends with the latest ED visit date.
 The March 31 snapshot date does not itself extend this window.
-
 
 ```{python}
 #| label: prepare-observation-timeline
@@ -359,9 +350,9 @@ timeline_colors = {
         y="",
         title="Three Signals on a Common Timeline",
         caption=(
-	"The three signals align to a shared daily observation window.\n"
-	"Hospital blocks span Sunday–Saturday; ED ticks mark daily counts; wastewater dots mark sample dates.\n"
-	"The December and April margins provide context and do not imply additional observations."
+            "The three signals align to a shared daily observation window.\n"
+            "Hospital blocks span Sunday–Saturday; ED ticks mark daily counts; wastewater dots mark sample dates.\n"
+            "The December and April margins provide context and do not imply additional observations."
         ),
     )
     + theme_tutorial
@@ -375,8 +366,3 @@ timeline_colors = {
     )
 )
 ```
-
-
-
-
-
