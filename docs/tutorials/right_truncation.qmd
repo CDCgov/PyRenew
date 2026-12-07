@@ -31,10 +31,15 @@ import plotnine as p9
 from numpyro.infer import init_to_median
 
 from pyrenew.deterministic import DeterministicPMF, DeterministicVariable
-from pyrenew.latent import PopulationInfections, RandomWalk
+from pyrenew.latent import PopulationInfections, InfectionsWithFeedback, RandomWalk
 from pyrenew.model import MultiSignalModel, PyrenewBuilder
 from pyrenew.observation import NegativeBinomialNoise, PopulationCounts
-from pyrenew.randomvariable import DistributionalVariable
+from pyrenew.randomvariable import (
+    DistributionalVariable,
+    LogitNormalVariable,
+    TransformedVariable,
+)
+import pyrenew.transformation as transformation
 
 from _tutorial_theme import theme_tutorial
 ```
@@ -290,6 +295,18 @@ population_size = 1_000_000
 
 def build_ed_renewal_model() -> MultiSignalModel:
     """Build a renewal model for daily ED counts with an evolving reproduction number."""
+    infection_feedback_strength = TransformedVariable(
+        "inf_feedback",
+        DistributionalVariable(
+            "inf_feedback_raw",
+            dist.LogNormal(jnp.log(50.0), jnp.log(1.5)),
+        ),
+        transforms=transformation.AffineTransform(loc=0, scale=-1),
+    )
+    infection_feedback_pmf = DeterministicPMF(
+        "infection_feedback_pmf", generation_interval_pmf
+    )
+
     builder = PyrenewBuilder()
     builder.configure_latent(
         PopulationInfections,
@@ -304,6 +321,8 @@ def build_ed_renewal_model() -> MultiSignalModel:
         single_rt_process=RandomWalk(
             innovation_sd_rv=DeterministicVariable("log_rt_step_sd", 0.1)
         ),
+        infection_feedback_strength_rv=infection_feedback_strength,
+        infection_feedback_pmf_rv=infection_feedback_pmf,
     )
     builder.add_observation(ed_process)
     return builder.build()
