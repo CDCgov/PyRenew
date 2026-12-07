@@ -1,0 +1,384 @@
+---
+title: Observation Dates and the Model Timeline
+format:
+  gfm:
+    code-fold: true
+engine: jupyter
+jupyter:
+  jupytext:
+    text_representation:
+      extension: .qmd
+      format_name: quarto
+      format_version: "1.0"
+      jupytext_version: 1.18.1
+  kernelspec:
+    display_name: Python 3 (ipykernel)
+    language: python
+    name: python3
+---
+
+```{python}
+#| label: setup
+#| output: false
+
+import numpyro
+
+# to run samplers in parallel you must run `set_host_device_count` before importing jax
+numpyro.set_host_device_count(4)
+numpyro.enable_x64()
+```
+
+```{python}
+#| label: imports-base
+
+import arviz as az
+import jax
+import jax.numpy as jnp
+import jax.random as random
+import numpy as np
+import numpyro.distributions as dist
+import plotnine as p9
+import pandas as pd
+import time
+import warnings
+from datetime import date
+
+warnings.filterwarnings("ignore")
+
+from _tutorial_theme import theme_tutorial
+```
+
+```{python}
+#| label: imports-pyrenew
+
+from jax.typing import ArrayLike
+
+from pyrenew import datasets
+from pyrenew.modeldata import *
+```
+
+## Overview
+
+A PyRenew multi-signal model estimates $\mathcal{R}(t)$ given data from one or more observation processes.
+This tutorial shows how dated observational data is assembled into the inputs to a PyRenew MultiSignalModel for model fitting and forecasting
+using the classes and methods in PyRenew submodule `modeldata`.
+
+When running a multi-signal model on the latest available data from multiple sources of observational data,
+one challenge is that the available datasets do not all cover exactly the same set of start and end dates.
+For example,  a weekly set of event counts covering a 90 day period, may account for the a week that started before the beginning of that 90-day period
+and may not include a few days at the end of that period.
+A second challenge is that for recent or live data, reports for the most recent days or weeks may be low or missing because of reporting lags.
+Correcting for reporting delays is covered more fully in [Right-truncation adjustment for count data](right-truncation.md)
+
+The submodule `pyrenew.modeldata` is responsible for preparing dated observation data
+for `CountObservation` and `MeasurementObservation` processes.
+A PyRenew `MultiSignalModel` constructs a shared daily timeline from the supplied observation dates across all observation data sources.
+We call this timeline the **model time axis**: it is the daily axis used by the renewal equation and delay convolutions.
+The classes and methods in `pyrenew.modeldata` align the dated observations to the shared model timeline,
+handle missing observations, and map population and sensor labels to model indices.
+
+
+## Example dataset:  3 signals, January 1 - March 31, 2026
+
+We use three synthetic datasets for a fictional population of one million people: weekly hospital admissions, daily emergency department (ED) visits, and irregular wastewater measurements.
+The example covers January 1 through March 31, 2026, using the observations available **as of March 31**.
+The files resemble surveillance feeds, with separate columns for the observation date, value, and snapshot date.
+
+```{python}
+#| label: load-example-observations
+
+tables = datasets.load_modeldata_example()
+metadata = datasets.load_modeldata_example_metadata()
+
+hospital = tables["hospital"]
+ed = tables["ed"]
+wastewater = tables["wastewater"]
+```
+
+These are Polars data frames, with dates already parsed.
+The files contain one fictional jurisdiction, `XX`, and one snapshot, so we can use all their rows.
+The tables below show the first and last row of each dataset; `…` represents the intervening rows.
+
+```{python}
+#| label: format-observation-excerpts
+#| echo: false
+
+import polars as pl
+
+
+def first_and_last_rows(data: pl.DataFrame) -> pd.DataFrame:
+    """Show the first and last observation with an ellipsis for intervening rows."""
+    return pd.DataFrame(
+        [
+            data.row(0, named=True),
+            {column: "…" for column in data.columns},
+            data.row(-1, named=True),
+        ],
+        columns=data.columns,
+        index=["First row", "…", "Last row"],
+    )
+```
+
+### Hospital addmissions, weekly totals
+
+Each hospital row contains a count for a complete Sunday–Saturday week, labeled by its Saturday `weekendingdate`.
+
+```{python}
+#| label: inspect-hospital-observations
+
+first_and_last_rows(hospital)
+```
+
+The first week ends on January 3, so its count includes admissions from December 28 through January 3.
+We retain that complete weekly total, including the four days before January 1.
+The latest available hospital count is for the week ending March 21.
+
+### ED visits, daily counts
+
+Each ED row contains the number of visits on its `date` that have been reported in this snapshot.
+The `disease` column identifies COVID-19, and `value` contains the count.
+
+```{python}
+#| label: inspect-ed-observations
+
+first_and_last_rows(ed)
+```
+
+ED observations extend through March 30.
+Recent counts are incomplete because some visits have not yet been reported.
+We will use the snapshot's reporting reference date to account for that incompleteness when preparing the model inputs.
+
+### Wastewater measurements, irregular collections
+
+Wastewater rows contain measurements from one treatment plant, `example_catchment`, analyzed by `example_lab`.
+The date in `sample_collect_date` is when the sample was collected.
+The concentration is stored in `pcr_target_avg_conc`, with units given by `pcr_target_units`.
+
+```{python}
+#| label: inspect-wastewater-observations
+
+first_and_last_rows(wastewater)
+```
+
+The samples were collected on irregular dates from January 5 through March 27, and their results are available in this snapshot.
+The concentrations are in copies/mL.
+When preparing inputs for the wastewater model, we will take their natural logarithm.
+
+All three tables have `as_of=2026-03-31`, but their observation dates cover different periods:
+
+| Signal | Number of observations | First observation | Last observation |
+| --- | ---: | --- | --- |
+| Hospital admissions | 12 weekly counts | Week ending January 3 | Week ending March 21 |
+| ED visits | 89 daily counts | January 1 | March 30 |
+| Wastewater | 21 measurements | January 5 | March 27 |
+
+### Align the signals on one daily timeline
+
+The timeline below shows the dates represented by the observations, regardless of their values.
+Each signal has its own row, with end markers showing its earliest and latest covered dates.
+Hospital observations span whole weeks, ED observations occupy daily positions, and wastewater measurements occupy only their sample dates.
+
+The shared observation window begins on December 28, the first day covered by the earliest hospital count, and ends on March 30, the latest ED visit date.
+Its daily positions line up with all three signals.
+The model will also need initialization history before this window; we will add that when preparing the model inputs.
+
+```{python}
+#| label: prepare-observation-timeline
+#| echo: false
+
+hospital_ends = pd.to_datetime(hospital["weekendingdate"].to_list())
+hospital_starts = hospital_ends - pd.Timedelta(days=6)
+ed_dates = pd.to_datetime(ed["date"].to_list())
+wastewater_dates = pd.to_datetime(wastewater["sample_collect_date"].to_list())
+shared_start = min(hospital_starts.min(), ed_dates.min(), wastewater_dates.min())
+shared_end = max(hospital_ends.max(), ed_dates.max(), wastewater_dates.max())
+snapshot_date = pd.Timestamp(metadata["as_of"])
+timeline_start = shared_start - pd.Timedelta(days=7)
+timeline_end = snapshot_date + pd.Timedelta(days=7)
+
+coverage = pd.DataFrame(
+    {
+        "signal": ["Shared window", "Hospital", "ED", "Wastewater"],
+        "row": [3, 2, 1, 0],
+        "start": [
+            shared_start,
+            hospital_starts.min(),
+            ed_dates.min(),
+            wastewater_dates.min(),
+        ],
+        "end": [
+            shared_end,
+            hospital_ends.max(),
+            ed_dates.max(),
+            wastewater_dates.max(),
+        ],
+    }
+)
+endpoints = pd.concat(
+    [
+        coverage[["signal", "row", boundary]]
+        .rename(columns={boundary: "date"})
+        .assign(boundary=boundary)
+        for boundary in ["start", "end"]
+    ],
+    ignore_index=True,
+)
+endpoints["label"] = endpoints["date"].dt.strftime("%b %d")
+daily_positions = pd.DataFrame(
+    {"date": pd.date_range(shared_start, shared_end), "row": 3}
+)
+ed_positions = pd.DataFrame({"date": ed_dates, "row": 1})
+wastewater_positions = pd.DataFrame({"date": wastewater_dates, "row": 0})
+hospital_periods = pd.DataFrame(
+    {
+        "start": hospital_starts - pd.Timedelta(hours=12),
+        "stop": hospital_ends + pd.Timedelta(hours=12),
+    }
+)
+timeline_colors = {
+    "Shared window": "#444444",
+    "Hospital": "steelblue",
+    "ED": "#d47728",
+    "Wastewater": "#3b8c6e",
+}
+```
+
+```{python}
+#| label: plot-observation-timeline
+#| echo: false
+
+(
+    p9.ggplot()
+    + p9.geom_segment(
+        data=coverage,
+        mapping=p9.aes(y="row", yend="row"),
+        x=timeline_start,
+        xend=timeline_end,
+        color="#dddddd",
+        size=0.5,
+    )
+    + p9.geom_segment(
+        data=coverage.loc[coverage["signal"] != "Wastewater"],
+        mapping=p9.aes(x="start", xend="end", y="row", yend="row", color="signal"),
+        size=0.8,
+    )
+    + p9.geom_segment(
+        data=coverage.loc[coverage["signal"] == "Wastewater"],
+        mapping=p9.aes(x="start", xend="end", y="row", yend="row", color="signal"),
+        linetype="dashed",
+        size=0.5,
+    )
+    + p9.geom_rect(
+        data=hospital_periods,
+        mapping=p9.aes(xmin="start", xmax="stop"),
+        ymin=1.91,
+        ymax=2.09,
+        fill="steelblue",
+        color="white",
+        size=0.7,
+    )
+    + p9.geom_point(
+        data=daily_positions,
+        mapping=p9.aes(x="date", y="row"),
+        shape="|",
+        size=2,
+        color="#444444",
+    )
+    + p9.geom_point(
+        data=ed_positions,
+        mapping=p9.aes(x="date", y="row"),
+        shape="|",
+        size=3,
+        color="#d47728",
+    )
+    + p9.geom_point(
+        data=wastewater_positions,
+        mapping=p9.aes(x="date", y="row"),
+        size=2.5,
+        color="#3b8c6e",
+    )
+    + p9.geom_segment(
+        data=endpoints,
+        mapping=p9.aes(
+            x="date", xend="date", y="row - 0.15", yend="row + 0.15", color="signal"
+        ),
+        size=1,
+    )
+    + p9.geom_text(
+        data=endpoints.loc[endpoints["boundary"] == "start"],
+        mapping=p9.aes(x="date", y="row + 0.32", label="label", color="signal"),
+        ha="left",
+        size=10,
+    )
+    + p9.geom_text(
+        data=endpoints.loc[endpoints["boundary"] == "end"],
+        mapping=p9.aes(x="date", y="row + 0.32", label="label", color="signal"),
+        ha="right",
+        size=10,
+    )
+    + p9.annotate(
+        "segment",
+        x=snapshot_date,
+        xend=snapshot_date,
+        y=-0.25,
+        yend=3.6,
+        linetype="dashed",
+        color="#777777",
+    )
+    + p9.annotate("text", x=snapshot_date, y=3.9, label="As of\nMar 31", size=10)
+    + p9.scale_color_manual(values=timeline_colors, guide=None)
+    + p9.scale_x_datetime(
+        breaks=pd.to_datetime(
+            [
+                "2025-12-21",
+                "2026-01-01",
+                "2026-01-15",
+                "2026-02-01",
+                "2026-02-15",
+                "2026-03-01",
+                "2026-03-15",
+                "2026-04-01",
+            ]
+        ),
+        date_labels="%b %d",
+        limits=(timeline_start, timeline_end),
+    )
+    + p9.scale_y_continuous(
+        breaks=[0, 1, 2, 3],
+        labels=[
+            "Wastewater\nsample dates",
+            "ED visits\ndaily counts",
+            "Hospital admissions\nweekly totals",
+            "Shared observation\nwindow (daily)",
+        ],
+        limits=(-0.4, 4.2),
+    )
+    + p9.labs(
+        x="Calendar date",
+        y="",
+        title="Three Signals on a Common Timeline",
+        caption=(
+            "Hospital blocks span Sunday–Saturday. ED ticks mark daily observations.\n"
+            "Wastewater dots mark samples; the dashed connector shows their date range, not daily measurements.\n"
+            "Gray lines extend the calendar for comparison; no observations are implied outside the marked dates."
+        ),
+    )
+    + theme_tutorial
+    + p9.theme(
+        figure_size=(12, 6),
+        panel_grid_major_y=p9.element_blank(),
+        panel_grid_minor=p9.element_blank(),
+        axis_ticks_major_y=p9.element_blank(),
+    )
+)
+```
+
+The hospital row starts before January 1 because its first weekly total includes four December days.
+At the right edge, hospital data end on March 21 and wastewater samples end on March 27, while ED data continue through March 30.
+The shared window therefore contains dates with ED observations but no hospital or wastewater observation.
+The March 31 snapshot date identifies when the data were available; it does not by itself extend the shared observation window.
+The December and April margins are shown only to make the boundaries visible.
+
+
+
+
