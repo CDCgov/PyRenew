@@ -372,45 +372,46 @@ timeline_colors = {
 This example uses the following `MultiSignalModel` which is specified using a `PyrenewBuilder` object to define the model components and instantiate the `MultiSignalModel` object.
 See the [Building Multi-Signal Renewal Models](building_multisignal_models.md) tutorial for further details.
 
-
-
-
 ## Preparing observation data for fitting
 
-In this section we show how to prepare the observations
-and fit a `MultiSignalModel` using MCMC to obtain posterior draws for inference and estimation.
+In this section we show how to prepare the observations and fit a `MultiSignalModel` using MCMC to obtain posterior draws for inference and estimation.
 
 We prepare the observations and fit a `MultiSignalModel` using MCMC to obtain posterior draws for inference and estimation.
 
-Each signal’s dates and values are stored in an `ObservationData` object.
+Each signal's dates and values are stored in an `ObservationData` object.
 For wastewater, we also supply the treatment-plant and laboratory labels.
 For ED visits, we supply the reporting cutoff date used to interpret recent, incompletely reported counts.
 
+We then pass these objects to prepare_model_data() along with the configured model.
+The model defines how each signal relates to infections, including its observation frequency and any reporting-delay adjustment.
+prepare_model_data() uses that configuration to align the observations and create the arguments needed by model.run().
 
+The shared training window runs from December 28 through March 30.
+The model also includes initialization days before December 28.
+At the right edge of the training window, the three signals contribute different information:
 
+- Hospital admissions: The last observed count covers the week ending March 21.
+  The complete week ending March 28 is unobserved and contributes no likelihood.
+  March 29--30 are part of the following week; because that week is incomplete, there is no weekly total for it on this timeline.
 
-We then pass these objects to prepare_model_data() along with the configured model. The model defines how each signal relates to infections, including its observation frequency and any reporting-delay adjustment. prepare_model_data() uses that configuration to align the observations and create the arguments needed by model.run().
+- ED visits: Daily counts extend through March 30, but the most recent counts are incomplete.
+  They remain in the likelihood, with reporting adjustment applied to the model's expected counts.
 
-The shared training window runs from December 28 through March 30. The model also includes initialization days before December 28. At the right edge of the training window, the three signals contribute different information:
+- Wastewater: The last measurement is March 27.
+  There are no measurements on March 28--30, so those days contribute no wastewater likelihood.
 
-- Hospital admissions: The last observed count covers the week ending March 21. The complete week ending March 28 is unobserved and contributes no likelihood. March 29–30 are part of the following week; because that week is incomplete, there is no weekly total for it on this timeline.
+The daily infection process nevertheless continues through March 30.
+Missing observations do not shorten the shared timeline or become observed zeros.
 
-- ED visits: Daily counts extend through March 30, but the most recent counts are incomplete. They remain in the likelihood, with reporting adjustment applied to the model’s expected counts.
+For ED visits, the reporting cutoff is March 30, one day before the March 31 snapshot date.
+The example's reporting-delay distribution implies that 40% of March 30 visits, 70% of March 29 visits, and 90% of March 28 visits have been reported by the cutoff.
+Counts for March 27 and earlier are complete under this assumption.
+These proportions describe reporting in expectation; they are not exact fractions of each realized count.
 
-- Wastewater: The last measurement is March 27. There are no measurements on March 28–30, so those days contribute no wastewater likelihood.
+prepare_model_data() preserves the supplied counts.
+It passes the observations and their reporting alignment to the model rather than calculating replacement counts.
 
-The daily infection process nevertheless continues through March 30. Missing observations do not shorten the shared timeline or become observed zeros.
-
-For ED visits, the reporting cutoff is March 30, one day before the March 31 snapshot date. The example’s reporting-delay distribution implies that 40% of March 30 visits, 70% of March 29 visits, and 90% of March 28 visits have been reported by the cutoff. Counts for March 27 and earlier are complete under this assumption. These proportions describe reporting in expectation; they are not exact fractions of each realized count.
-
-prepare_model_data() preserves the supplied counts. It passes the observations and their reporting alignment to the model rather than calculating replacement counts.
-
-The returned ModelData object contains aligned_observations, a table showing where observations fall on the model timeline and whether they contribute to the likelihood. Its model_kwargs dictionary contains the prepared arguments we pass to model.run().
-
-
-
-
-
+The returned ModelData object contains aligned_observations, a table showing where observations fall on the model timeline and whether they contribute to the likelihood.
+Its model_kwargs dictionary contains the prepared arguments we pass to model.run().
 
 ## Preparing prediction data for forecasting
-
