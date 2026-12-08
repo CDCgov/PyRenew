@@ -9,7 +9,7 @@ requires-python = ">= 3.13"
 dependencies = [
     "jax>=0.12.1",
     "numpy>=2.5.5",
-    "polars>=2.1.0",
+    "polars>=2.2.0",
     "numpyro>=0.21.0",
 ]
 
@@ -26,12 +26,12 @@ dev = [
     "mkdocstrings>=0.30.0",
     "mkdocstrings-python>=2.0.11",
     "nbconvert>=7.17.1",
-    "pandas>=3.1.1",
+    "pandas>=3.1.2",
     "plotnine>=0.15.9",
     "pre-commit>=4.6.0",
     "pytest>=9.2.0",
     "pytest-cov>=6.3.0",
-    "pytest-env>=1.8.7",
+    "pytest-env>=1.8.8",
     "ruff>=0.17.6",
     "scipy>=1.18.0",
 ]
