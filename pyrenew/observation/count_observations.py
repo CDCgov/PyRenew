@@ -316,6 +316,10 @@ class CountObservation(BaseObservationProcess):
         Observation windows shorter than the truncation PMF support are
         supported: they are scaled by the trailing (most recent)
         entries of the reported-proportion tail.
+        The delay-tail ``NaN`` entries are preserved through the same
+        double-where idiom used in ``_apply_day_of_week``, so the
+        scaling does not send a ``NaN`` cotangent back to the
+        truncation PMF under autodiff.
         """
         trunc_pmf = self.right_truncation_rv()
         n_timepoints = predicted.shape[0]
