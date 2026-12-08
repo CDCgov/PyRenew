@@ -7,6 +7,7 @@ _compiled
 
 *.ipynb
 *.py
+!/examples/hospital_ed_wastewater.py
 *.md
 
 **/*.quarto_ipynb

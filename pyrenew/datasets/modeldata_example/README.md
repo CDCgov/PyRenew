@@ -93,6 +93,16 @@ It is not a fitted or sampled renewal model.
 The first wave peaks in February; the second begins rising in March.
 Each signal is a delayed transformation of that same curve, with the parameters in the metadata.
 
+![Prescribed synthetic infections: a baseline of 700 plus waves peaking on February 7 and April 16, with the March 31 snapshot marked.](infection_waves.svg)
+
+The plot shows the prescribed infection trajectory used to generate the observations.
+The total is the baseline of 700 infections per day plus both wave contributions.
+The first wave has amplitude 2,200 and width 17 days; the second has amplitude 1,500 and width 18 days.
+For each wave, the generator computes `amplitude * exp(-0.5 * ((day - center) / width)**2)`.
+The second wave's rise overlaps the first wave's decline, producing the renewed rise near the snapshot date.
+The shaded period extends the same formula through April 30 to show the second peak; it is an illustration of the synthetic input, not a fitted forecast.
+The saved truth table still ends on March 31.
+
 Hospital daily expected counts are delayed infections multiplied by an ascertainment rate.
 Daily negative-binomial draws are summed over complete Sunday–Saturday weeks.
 Only weeks ending through March 21 are supplied as observations.
@@ -134,3 +144,11 @@ python -m pyrenew.datasets.datagen_modeldata
 The default seed is `20260331`.
 This replaces the four CSV files and `metadata.json`, leaving this README intact.
 To write a separate realization, call `generate_modeldata_example(output_dir=Path(...), seed=...)` from `pyrenew.datasets.datagen_modeldata`.
+
+To regenerate the wave plot from the saved metadata, run this command in the development environment:
+
+```bash
+python docs_scripts/plot_modeldata_example.py
+```
+
+This updates `infection_waves.svg` and checks that the plotted total matches the infections in `daily_truth.csv` through March 31.
