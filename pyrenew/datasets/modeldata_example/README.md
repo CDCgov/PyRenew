@@ -145,10 +145,13 @@ The default seed is `20260331`.
 This replaces the four CSV files and `metadata.json`, leaving this README intact.
 To write a separate realization, call `generate_modeldata_example(output_dir=Path(...), seed=...)` from `pyrenew.datasets.datagen_modeldata`.
 
-To regenerate the wave plot from the saved metadata, run this command in the development environment:
+To regenerate the data and wave plot together, add `--plot` in the development environment:
 
 ```bash
-python docs_scripts/plot_modeldata_example.py
+python -m pyrenew.datasets.datagen_modeldata --plot
 ```
 
-This updates `infection_waves.svg` and checks that the plotted total matches the infections in `daily_truth.csv` through March 31.
+This also updates `infection_waves.svg` using the generator's constants and shared wave calculation.
+Plotting requires Matplotlib; data generation alone does not import it.
+To update only the plot, call `plot_infection_waves()` from the same module.
+The command also accepts `--output-dir` and `--seed` to generate a separate realization.
