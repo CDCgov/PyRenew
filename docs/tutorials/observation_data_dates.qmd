@@ -156,7 +156,7 @@ first_and_last_rows(wastewater)
 
 ## Aligning the signals to one daily timeline
 
-Across all three datasets the data-fecth date is the same everywhere: `as_of=2026-03-31`, but the observation dates cover different periods:
+Across all three datasets the data-fetch date is the same everywhere: `as_of=2026-03-31`, but the observation dates cover different periods:
 
   | Signal              | Number of observations | First observation     | Last observation     |
   | ------------------- | ---------------------: | --------------------- | -------------------- |
