@@ -169,7 +169,7 @@ $$
 where
 
 - $\mu(t)$ is the expected number of counts on day $t$
-- $\alpha$ is the **ascertainment rate** on day $t$, the probability that a potential event is observed
+- $\alpha$ is the ascertainment rate on day $t$, the probability that a potential event is observed
 - $I(t-s)$ is the number of incident (new) infections on day $t-s$
 - $\pi(s)$ is the infection-to-observation delay distribution which finite support over lags $s = 0, \dots, S$ and satisfies
 
@@ -180,10 +180,10 @@ Second, it accounts for reporting completeness as of the reporting reference dat
 For each visit date, it multiplies the expected count by the proportion expected to have been reported:
 
 $$
-  \lambda(t) = F(k_t)\,\mu(t),
+  \lambda(t) = F(k_t - t)\,\mu(t),
 $$
 
-where $k_t$ is the number of days from visit date t to the reporting reference date.
+where $k_t$ is the reporting reference date and $k_t - t$ is the elapsed time in days since visit date $t$.
 Therefore $\mu(t)$ is the expected total number of visits *occurring* on date $t$ while $\lambda(t)$ is the expected number of those visits *reported* by the reference date.
 
 We construct a `PopulationCounts` observation process with the reporting-delay PMF supplied through `right_truncation_rv`.
