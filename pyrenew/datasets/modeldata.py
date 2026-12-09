@@ -15,7 +15,7 @@ def load_modeldata_example() -> dict[str, pl.DataFrame]:
     dict[str, pl.DataFrame]
         Tables keyed by ``hospital``, ``ed``, ``wastewater``, and ``truth``, with
         dates parsed as Polars dates. The March 31, 2026 snapshot contains weekly
-        hospital counts through March 21, daily ED counts through March 30, and
+        hospital counts through March 28, daily ED counts through March 30, and
         irregular wastewater samples through March 27. Observation tables retain
         their feed column names and include an ``as_of`` date. Wastewater values
         are concentrations in copies/mL; take their natural log when preparing

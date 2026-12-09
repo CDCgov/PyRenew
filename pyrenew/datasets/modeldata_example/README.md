@@ -10,7 +10,7 @@ The three observation tables have different coverage:
 
   | File                             | Rows | Dates                                      | Values                                                         |
   | -------------------------------- | ---: | ------------------------------------------ | -------------------------------------------------------------- |
-  | `weekly_hospital_admissions.csv` |   12 | Weeks ending January 3–March 21            | Weekly counts, Sunday through Saturday                         |
+  | `weekly_hospital_admissions.csv` |   13 | Weeks ending January 3–March 28            | Weekly counts, Sunday through Saturday                         |
   | `daily_ed_visits.csv`            |   89 | January 1–March 30                         | Daily counts reported by the March 30 reporting reference date |
   | `wastewater.csv`                 |   21 | Irregular sample dates, January 5–March 27 | Concentration in copies/mL                                     |
 
@@ -22,7 +22,9 @@ It contains simulated infections, complete counts, reporting proportions, and ex
 The as-of date and ED reporting reference date are separate metadata.
 Each observation table also includes `as_of=2026-03-31`, identifying the snapshot rather than the observation date.
 There is no reporting cutoff for hospitalizations or wastewater.
-Hospital and wastewater endpoints are illustrative availability choices, not claims about real publication schedules.
+Hospital counts include the latest complete Sunday–Saturday week before the Tuesday, March 31 snapshot, ending March 28.
+The example assumes those hospital counts are available; it does not simulate a publication schedule.
+The wastewater endpoint is an illustrative availability choice.
 
 ## Load the tables
 
@@ -105,7 +107,7 @@ The saved truth table still ends on March 31.
 
 Hospital daily expected counts are delayed infections multiplied by an ascertainment rate.
 Daily negative-binomial draws are summed over complete Sunday–Saturday weeks.
-Only weeks ending through March 21 are supplied as observations.
+All complete weeks ending through March 28 are supplied as observations.
 No reporting-completeness adjustment is applied.
 The weekly sums are not separate negative-binomial draws with the daily concentration parameter.
 

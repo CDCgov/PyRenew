@@ -34,9 +34,9 @@ def test_snapshot_periods_and_reporting() -> None:
     assert ed.height == 89
     assert ed["date"].min() == date(2026, 1, 1)
     assert ed["date"].max() == date(2026, 3, 30)
-    assert hospital.height == 12
+    assert hospital.height == 13
     assert hospital["weekendingdate"].min() == date(2026, 1, 3)
-    assert hospital["weekendingdate"].max() == date(2026, 3, 21)
+    assert hospital["weekendingdate"].max() == date(2026, 3, 28)
     assert truth["date"].min() == date(2025, 12, 28)
     assert truth["date"].max() == date(2026, 3, 31)
     for week_end, count in hospital.select(
@@ -123,14 +123,14 @@ def test_snapshot_modeldata_preparation(
     )
     assert data.model_kwargs["n_days_post_init"] == 93
     assert data.model_kwargs["ed"]["right_truncation_offset"] == 0
-    assert data.aligned_observations["used_in_likelihood"].sum() == 12 + 89 + 21
-    missing_week = data.aligned_observations.filter(
+    assert data.aligned_observations["used_in_likelihood"].sum() == 13 + 89 + 21
+    last_week = data.aligned_observations.filter(
         (pl.col("observation") == "hospital")
         & (pl.col("period_end") == date(2026, 3, 28))
     )
-    assert missing_week.height == 1
-    assert missing_week["value"].item() is None
-    assert not missing_week["used_in_likelihood"].item()
+    assert last_week.height == 1
+    assert last_week["value"].item() == tables["hospital"]["hospital_admissions"][-1]
+    assert last_week["used_in_likelihood"].item()
 
     request = data.for_prediction(end_date="2026-04-11")
     assert request.model_kwargs["ed"]["right_truncation_offset"] is None
@@ -138,7 +138,7 @@ def test_snapshot_modeldata_preparation(
         (pl.col("observation") == "hospital") & (pl.col("quantity") == "predicted")
     )["period_end"].to_list()
     assert hospital_targets[-2:] == [date(2026, 4, 4), date(2026, 4, 11)]
-    assert date(2026, 3, 28) not in hospital_targets
+    assert date(2026, 3, 28) in hospital_targets
 
     observations["ed"] = ObservationData(
         tables["ed"]["date"][:-2],
@@ -155,7 +155,7 @@ def test_snapshot_modeldata_preparation(
     )
     masked = prepare_model_data(model, observations, subpopulations=populations)
     assert masked.training_end == data.training_end
-    assert masked.aligned_observations["used_in_likelihood"].sum() == 12 + 87 + 21
+    assert masked.aligned_observations["used_in_likelihood"].sum() == 13 + 87 + 21
 
 
 def test_regenerate_example(tmp_path: Path) -> None:

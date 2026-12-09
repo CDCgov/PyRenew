@@ -60,7 +60,7 @@
     "negative_binomial_concentration": 60.0
   },
   "hospital": {
-    "last_week_end": "2026-03-21",
+    "last_week_end": "2026-03-28",
     "week_start": "Sunday",
     "week_end": "Saturday",
     "infection_to_event_pmf": [
