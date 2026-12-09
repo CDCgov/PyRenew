@@ -54,11 +54,26 @@ class Wastewater(MeasurementObservation):
         self.noise.validate()
 
     def _predicted_obs(self, infections: ArrayLike) -> ArrayLike:
-        """Convert infection fractions to natural-log concentrations."""
+        """Convert infection fractions to natural-log concentrations.
+
+        Returns
+        -------
+        ArrayLike
+            Natural-log wastewater concentrations with the same shape as
+            ``infections``, indexed by day and catchment.
+        """
         shedding_pmf = self.temporal_pmf_rv()
 
         def convolve_site(site_infections: ArrayLike) -> ArrayLike:
-            """Apply the shedding delay to one catchment's infections."""
+            """Apply the shedding delay to one catchment's infections.
+
+            Returns
+            -------
+            ArrayLike
+                Shedding-weighted infection fractions with the same length
+                and daily alignment as ``site_infections``. The first
+                ``len(shedding_pmf) - 1`` values are NaN.
+            """
             convolved, _ = self._convolve_delay_with_alignment(
                 site_infections, shedding_pmf
             )

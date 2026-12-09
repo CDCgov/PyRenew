@@ -4,8 +4,8 @@ Helper functions for handling timeseries in Pyrenew.
 Days of the week in pyrenew are 0-indexed and follow ISO standards,
 so 0 is Monday and 6 is Sunday.
 
-Calendar concepts used elsewhere in pyrenew
--------------------------------------------
+Notes
+-----
 
 Two day-of-week concepts appear across the codebase. They name distinct
 things; do not conflate them.

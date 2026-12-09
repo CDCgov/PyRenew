@@ -71,7 +71,14 @@ SAMPLE_DATES = [
 def _infection_waves(
     days: NDArray[np.float64], parameters: Sequence[tuple[float, float, float]]
 ) -> list[NDArray[np.float64]]:
-    """Compute each Gaussian wave from its amplitude, center, and width."""
+    """Compute each Gaussian wave from its amplitude, center, and width.
+
+    Returns
+    -------
+    list[NDArray[np.float64]]
+        One array of infection counts evaluated at ``days`` per wave, in the
+        same order as ``parameters``.
+    """
     return [
         amplitude * np.exp(-0.5 * ((days - center) / width) ** 2)
         for amplitude, center, width in parameters
