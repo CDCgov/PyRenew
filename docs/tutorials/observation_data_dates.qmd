@@ -434,6 +434,7 @@ observations = {
 ```{python}
 #| label: create-observation-data
 #| echo: true
+#| code-fold: false
 
 observations = {
     "hospital": ObservationData(
