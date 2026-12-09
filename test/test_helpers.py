@@ -161,8 +161,7 @@ class ConcreteMeasurementObservation(MeasurementObservation):
         self.log10_scale = log10_scale
 
     def validate(self) -> None:
-        """Validate the temporal distribution and measurement noise."""
-        self.noise.validate()
+        """Check that the temporal distribution forms a valid PMF."""
         pmf = self.temporal_pmf_rv()
         self._validate_pmf(pmf, "temporal_pmf_rv")
 

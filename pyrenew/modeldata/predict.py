@@ -194,7 +194,8 @@ def _prepare_prediction(data: ModelData, end_date: DateInput) -> PredictionData:
                 record, axis_start, tuple(targets), prediction=True
             )
         )
-        predicted_site, observed_site = f"{record.name}_predicted", f"{record.name}_obs"
+        predicted_site = process._sample_site_name("predicted")
+        observed_site = process._sample_site_name("obs")
         regular = (
             isinstance(process, CountObservation)
             and process.reporting_schedule == "regular"

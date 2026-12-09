@@ -49,9 +49,8 @@ class Wastewater(MeasurementObservation):
         self.ml_per_person_per_day = ml_per_person_per_day
 
     def validate(self) -> None:
-        """Check the shedding PMF and measurement-noise configuration."""
+        """Check that the shedding kinetics form a valid PMF."""
         self._validate_pmf(self.temporal_pmf_rv(), "shedding_kinetics_rv")
-        self.noise.validate()
 
     def _predicted_obs(self, infections: ArrayLike) -> ArrayLike:
         """Convert infection fractions to natural-log concentrations.
