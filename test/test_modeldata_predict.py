@@ -51,7 +51,7 @@ def test_count_requests(
     request = data.for_prediction(end_date="2026-01-24")
     assert request.model_kwargs["counts"]["obs"] is None
     assert request.return_sites == ("counts_predicted", "counts_obs")
-    ends = request.output_rows.filter(pl.col("quantity") == "observed")[
+    ends = request.output_rows.filter(pl.col("quantity") == "posterior_predictive")[
         "period_end"
     ].to_list()
     assert ends == [date(2026, 1, 10)] + [
@@ -219,6 +219,13 @@ def test_fabricated_count_samples(
     )
     assert frame["value"].to_list() == np.asarray(expected).ravel().tolist()
     assert frame["draw"].to_list() == [0] * len(expected[0]) + [1] * len(expected[1])
+    assert frame["quantity"].to_list() == ["expected", "posterior_predictive"] * (
+        frame.height // 2
+    )
+    assert request.output_rows["quantity"].to_list() == [
+        "expected",
+        "posterior_predictive",
+    ] * (request.output_rows.height // 2)
 
 
 def test_output_snapshot(
@@ -310,7 +317,7 @@ def test_measurement_requests_and_samples(
         -19.0,
         -15.0,
     ]
-    assert values.filter(pl.col("quantity") == "predicted")["sensor"].null_count() == 4
+    assert values.filter(pl.col("quantity") == "expected")["sensor"].null_count() == 4
     assert (
         request.output_rows.filter(
             (pl.col("observation") == "measure")

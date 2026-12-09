@@ -135,7 +135,7 @@ def test_snapshot_modeldata_preparation(
     request = data.for_prediction(end_date="2026-04-11")
     assert request.model_kwargs["ed"]["right_truncation_offset"] is None
     hospital_targets = request.output_rows.filter(
-        (pl.col("observation") == "hospital") & (pl.col("quantity") == "predicted")
+        (pl.col("observation") == "hospital") & (pl.col("quantity") == "expected")
     )["period_end"].to_list()
     assert hospital_targets[-2:] == [date(2026, 4, 4), date(2026, 4, 11)]
     assert date(2026, 3, 28) in hospital_targets

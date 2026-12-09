@@ -127,7 +127,7 @@ def test_weekly_reporting_availability(
     assert inspected["value"].to_list() == [4, 0, 9]
     assert data.training_end == date(2026, 1, 24)
     request = data.for_prediction(end_date="2026-01-31")
-    targets = request.output_rows.filter(pl.col("quantity") == "observed")
+    targets = request.output_rows.filter(pl.col("quantity") == "posterior_predictive")
     assert set(targets["period_end"]) == {
         date(2026, 1, day) for day in (10, 17, 24, 31)
     }

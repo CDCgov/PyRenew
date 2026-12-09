@@ -19,4 +19,11 @@ For those processes, preparation excludes only periods entirely after the cutoff
 `for_prediction()` retains supplied historical targets, including excluded fitting rows, and extends them through the requested forecast endpoint.
 Reporting adjustment is disabled for these predictions of complete counts.
 
+`PredictionData.output_rows` and `PredictionData.to_frame()` use two `quantity` labels:
+
+- `expected`: conditional count means or underlying measurement signals before observation noise and sensor offsets, for each posterior draw.
+- `posterior_predictive`: generated observations, including for dates within the fitted period.
+
+`return_sites` retains the observation processes' NumPyro names, such as `hospital_predicted` and `hospital_obs`.
+
 ::: pyrenew.modeldata

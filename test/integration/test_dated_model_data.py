@@ -101,7 +101,7 @@ def test_fit_with_unavailable_reports(
     frame = request.to_frame(samples)
     unavailable = frame.filter(
         pl.col("period_end").is_in([date(2026, 1, 6), date(2026, 1, 7)])
-        & (pl.col("quantity") == "predicted")
+        & (pl.col("quantity") == "expected")
     )
     assert unavailable.height == 20
     assert np.all(unavailable["value"].to_numpy() > 0)
@@ -282,7 +282,7 @@ def test_count_fit_predict(
         else:
             index = day
         values = samples[
-            f"{name}_{'predicted' if row['quantity'] == 'predicted' else 'obs'}"
+            f"{name}_{'predicted' if row['quantity'] == 'expected' else 'obs'}"
         ]
         expected = (
             values[draw, index]
@@ -447,7 +447,7 @@ def test_measurement_fit_predict() -> None:
     future_noisy = frame.filter(
         (pl.col("period_end") > data.training_end)
         & (pl.col("observation") == "wastewater")
-        & (pl.col("quantity") == "observed")
+        & (pl.col("quantity") == "posterior_predictive")
     )
     assert future_noisy.height == 20 * 21
     missing = frame.filter(
@@ -455,7 +455,7 @@ def test_measurement_fit_predict() -> None:
         & (pl.col("period_end") == date(2026, 1, 11))
     )
     assert missing.height == 20 * 2
-    assert missing.filter(pl.col("quantity") == "observed")[
+    assert missing.filter(pl.col("quantity") == "posterior_predictive")[
         "sensor"
     ].unique().to_list() == ["Plant A / Lab 2"]
     assert request.sensor_labels == data.sensor_labels
@@ -467,7 +467,8 @@ def test_measurement_fit_predict() -> None:
     )
     noisy_targets = (
         request.output_rows.filter(
-            (pl.col("observation") == "wastewater") & (pl.col("quantity") == "observed")
+            (pl.col("observation") == "wastewater")
+            & (pl.col("quantity") == "posterior_predictive")
         )
         .select("period_end", "subpopulation", "sensor")
         .rows()
@@ -475,7 +476,7 @@ def test_measurement_fit_predict() -> None:
     for row in frame.filter(pl.col("observation") == "wastewater").iter_rows(
         named=True
     ):
-        if row["quantity"] == "predicted":
+        if row["quantity"] == "expected":
             index = (row["period_end"] - request.daily_dates[0]).days
             expected = samples["wastewater_predicted"][
                 row["draw"], index, data.subpopulations.index(row["subpopulation"])

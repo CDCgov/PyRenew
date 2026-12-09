@@ -55,7 +55,8 @@ class PredictionData:
     Obtain this object with ``ModelData.for_prediction()``. Pass ``return_sites``
     through ``numpyro_predictive_args`` and unpack ``model_kwargs`` into
     ``posterior_predictive()``, supplying the same population size used for fitting.
-    ``output_rows`` lists the requested dates and quantities before sampling.
+    ``output_rows`` lists the requested dates and quantities before sampling,
+    using the same ``expected`` and ``posterior_predictive`` labels as ``to_frame()``.
     ``training_start`` and ``training_end`` retain the fitting bounds (see
     ``prepare_model_data()``); ``end_date`` is the prediction endpoint.
     """
@@ -79,8 +80,8 @@ class PredictionData:
         Parameters
         ----------
         samples
-            Predictive site arrays with one leading draw dimension and the exact
-            event shapes for this request. Required sites must share a draw count.
+            Posterior predictive site arrays with one leading draw dimension and
+            the exact event shapes for this request. Required sites must share a draw count.
             Extra sites are ignored. Selected values must be finite; sampled
             counts must be nonnegative integers. Negative measurements are valid.
 
@@ -90,8 +91,10 @@ class PredictionData:
             ``draw``, ``observation``, ``population``, ``subpopulation``, ``sensor``,
             ``quantity``, ``period_start``, ``period_end``, and ``value`` columns.
             Rows follow draw, process, date, population, quantity, and sensor order.
-            Empty results retain the same schema. Fitted-period observations are
-            predictive samples.
+            Empty results retain the same schema. ``quantity="expected"`` labels
+            conditional count means or underlying measurement signals before noise
+            and sensor offsets. ``quantity="posterior_predictive"`` labels generated
+            observations, including for dates within the fitted period.
         """
         arrays = {}
         n_draws = None
@@ -194,15 +197,15 @@ def _prepare_prediction(data: ModelData, end_date: DateInput) -> PredictionData:
                 record, axis_start, tuple(targets), prediction=True
             )
         )
-        predicted_site = process._sample_site_name("predicted")
-        observed_site = process._sample_site_name("obs")
+        expected_site = process._sample_site_name("predicted")
+        posterior_predictive_site = process._sample_site_name("obs")
         regular = (
             isinstance(process, CountObservation)
             and process.reporting_schedule == "regular"
         )
-        shapes[predicted_site] = shape
-        shapes[observed_site] = shape if regular else (len(targets),)
-        predicted_keys = set()
+        shapes[expected_site] = shape
+        shapes[posterior_predictive_site] = shape if regular else (len(targets),)
+        expected_keys = set()
         for i, row in enumerate(targets):
             labels = _inspection_row(row, record, populations, axis_start)
             time = (row.end - axis_start).days
@@ -212,32 +215,36 @@ def _prepare_prediction(data: ModelData, end_date: DateInput) -> PredictionData:
                 else time
             )
             if aggregate:
-                predicted_index = (index,)
+                expected_index = (index,)
             else:
                 assert row.population is not None
-                predicted_index = (index, row.population)
+                expected_index = (index, row.population)
             for quantity, site in (
-                ("predicted", predicted_site),
-                ("observed", observed_site),
+                ("expected", expected_site),
+                ("posterior_predictive", posterior_predictive_site),
             ):
-                if quantity == "predicted":
-                    if predicted_index in predicted_keys:
+                if quantity == "expected":
+                    if expected_index in expected_keys:
                         continue
-                    predicted_keys.add(predicted_index)
+                    expected_keys.add(expected_index)
                 output.append(
                     {
                         **{
                             key: quantity if key == "quantity" else labels[key]
                             for key in OUTPUT_SCHEMA
                         },
-                        "sensor": None if quantity == "predicted" else row.sensor,
+                        "sensor": None if quantity == "expected" else row.sensor,
                     }
                 )
                 indices = (
-                    (i,) if quantity == "observed" and not regular else predicted_index
+                    (i,)
+                    if quantity == "posterior_predictive" and not regular
+                    else expected_index
                 )
                 selections.append(
-                    _Selection(site, indices, is_count and quantity == "observed")
+                    _Selection(
+                        site, indices, is_count and quantity == "posterior_predictive"
+                    )
                 )
     rows = pl.DataFrame(output, schema=OUTPUT_SCHEMA)
     return PredictionData(

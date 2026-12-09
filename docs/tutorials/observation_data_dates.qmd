@@ -46,6 +46,17 @@ from datetime import date
 warnings.filterwarnings("ignore")
 
 from _tutorial_theme import theme_tutorial
+
+theme_observation_dates = theme_tutorial + p9.theme(
+    text=p9.element_text(size=18),
+    plot_title=p9.element_text(size=22),
+    plot_caption=p9.element_text(size=14),
+    axis_title=p9.element_text(size=16),
+    axis_text=p9.element_text(size=14),
+    legend_title=p9.element_text(size=16),
+    legend_text=p9.element_text(size=14),
+    strip_text=p9.element_text(size=16),
+)
 ```
 
 ```{python}
@@ -300,13 +311,13 @@ timeline_colors = {
         data=endpoints.loc[endpoints["boundary"] == "start"],
         mapping=p9.aes(x="date", y="row + 0.32", label="label", color="signal"),
         ha="left",
-        size=10,
+        size=14,
     )
     + p9.geom_text(
         data=endpoints.loc[endpoints["boundary"] == "end"],
         mapping=p9.aes(x="date", y="row + 0.32", label="label", color="signal"),
         ha="right",
-        size=10,
+        size=14,
     )
     + p9.annotate(
         "segment",
@@ -317,7 +328,7 @@ timeline_colors = {
         linetype="dashed",
         color="#777777",
     )
-    + p9.annotate("text", x=snapshot_date, y=3.9, label="As of\nMar 31", size=10)
+    + p9.annotate("text", x=snapshot_date, y=3.9, label="As of\nMar 31", size=14)
     + p9.scale_color_manual(values=timeline_colors, guide=None)
     + p9.scale_x_datetime(
         breaks=pd.to_datetime(
@@ -351,11 +362,12 @@ timeline_colors = {
         title="Three Signals on a Common Timeline",
         caption=(
             "The three signals align to a shared daily observation window.\n"
-            "Hospital blocks span Sunday–Saturday; ED ticks mark daily counts; wastewater dots mark sample dates.\n"
+            "Hospital blocks span Sunday–Saturday; ED ticks mark daily counts;\n"
+            "wastewater dots mark sample dates.\n"
             "The December and April margins provide context and do not imply additional observations."
         ),
     )
-    + theme_tutorial
+    + theme_observation_dates
     + p9.theme(
         figure_size=(12, 6),
         plot_title=p9.element_text(ha="left"),
@@ -509,13 +521,9 @@ recent_observations = data.aligned_observations.filter(
 ```
 
 ```{python}
-#| label: plot-aligned-observations
+#| label: fig-aligned-observations
 #| echo: false
-#| fig-alt: >-
-#|   Daily observation grid for March 22–30.
-#|   A single blue hospital block spans March 22–28 and contains the weekly total 149; March 29–30 is gray because the following week is incomplete.
-#|   All nine ED counts are blue and used in fitting.
-#|   Wastewater cells are blue on March 23 and 27 and red, labeled No observation, on other days.
+#| fig-alt: "Observation availability, March 22–30. Blue cells contain supplied observations used in fitting; red cells indicate missing observations, and gray cells indicate an incomplete hospital reporting week. Red and gray cells contribute no likelihood. The daily grid illustrates availability without adding rows to the model inputs."
 
 aligned_plot_data = pd.DataFrame(recent_observations.to_dicts())
 for column in ["period_start", "period_end"]:
@@ -591,7 +599,7 @@ aligned_observations_plot = (
     )
     + p9.geom_text(
         p9.aes(x="label_date", y="row", label="label"),
-        size=9,
+        size=12,
         color="#222222",
     )
     + p9.scale_fill_manual(
@@ -625,12 +633,8 @@ aligned_observations_plot = (
         y="",
         fill="",
         title="Observations Available for Fitting",
-        caption=(
-            "Blue cells contain supplied observations. Red and gray cells contribute no likelihood.\n"
-            "The daily grid illustrates availability; it does not add rows to the model inputs."
-        ),
     )
-    + theme_tutorial
+    + theme_observation_dates
     + p9.theme(
         figure_size=(12, 4.5),
         legend_position="top",
@@ -638,7 +642,6 @@ aligned_observations_plot = (
         panel_grid_minor=p9.element_blank(),
         axis_ticks_major_y=p9.element_blank(),
         plot_title=p9.element_text(ha="left"),
-        plot_caption=p9.element_text(ha="left"),
     )
 )
 
@@ -737,13 +740,13 @@ prediction = data.for_prediction(end_date="2026-04-11")
 #### Inspect the prediction dates
 
 Before generating predictions, we inspect `prediction.output_rows` to check their dates and reporting periods.
-We select simulated observations (`quantity="observed"`) for periods ending on or after March 31.
+We select simulated observations (`quantity="posterior_predictive"`) for periods ending on or after March 31.
 
 ```{python}
 #| label: inspect-prediction-dates
 
 forecast_targets = prediction.output_rows.filter(
-    (pl.col("quantity") == "observed")
+    (pl.col("quantity") == "posterior_predictive")
     & (pl.col("period_end") >= forecast_reference_date)
 )
 target_summary = forecast_targets.group_by("observation", maintain_order=True).agg(
@@ -780,8 +783,7 @@ predictive_samples = model.posterior_predictive(
 
 We use `prediction.to_frame()` to attach signal names, dates, population labels, and sensor labels to the draws.
 The resulting table has one value per draw and output row.
-Rows with `quantity="observed"` contain the simulated observations.
-Despite the name, they are newly generated values, not copies of the data supplied for fitting.
+Rows with `quantity="posterior_predictive"` contain the simulated observations.
 For dates within the fitted period, they describe observations the fitted model could generate on those dates.
 For future dates, they are forecasts.
 
@@ -796,7 +798,8 @@ forecast_draws = prediction_draws.filter(
 )
 prediction_summary = (
     prediction_draws.filter(
-        (pl.col("period_end") >= date(2026, 3, 22)) & (pl.col("quantity") == "observed")
+        (pl.col("period_end") >= date(2026, 3, 22))
+        & (pl.col("quantity") == "posterior_predictive")
     )
     .group_by("observation", "subpopulation", "sensor", "period_start", "period_end")
     .agg(
@@ -812,15 +815,9 @@ Hospital predictions span complete weeks, ED predictions represent fully reporte
 The fitted timeline ends March 30; the first hospital forecast covers March 29--April 4, spanning fitted and future days.
 
 ```{python}
-#| label: plot-signal-forecasts
+#| label: fig-signal-forecasts
 #| echo: false
-#| fig-alt: >-
-#|   Three panels show posterior predictive medians and central 90 percent intervals for simulated observations.
-#|   Gray marks show fitted-period summaries and blue marks show forecasts.
-#|   A dashed boundary lies between March 30 and March 31.
-#|   A neutral dotted line joins only the ED medians on those dates; their interval bands remain separate.
-#|   Hospital bands span full weeks, including March 29–April 4 across the boundary.
-#|   Fitted wastewater summaries use supplied sample dates.
+#| fig-alt: "Three panels show posterior predictive medians and central 90 percent intervals for simulated observations. Gray marks show fitted-period summaries and blue marks show forecasts. A dashed boundary lies between March 30 and March 31. A neutral dotted line joins only the ED medians on those dates; their interval bands remain separate. Hospital bands describe weekly totals, not daily counts, and span full weeks, including March 29–April 4 across the boundary. ED estimates and forecasts are fully reported counts. Fitted wastewater summaries use supplied sample dates."
 
 prediction_plot_data = pd.DataFrame(prediction_summary.to_dicts())
 signal_labels = {
@@ -935,18 +932,12 @@ prediction_colors = {"Fitted period": "#555555", "Forecast": "#2166ac"}
         color="",
         fill="",
         title="Posterior Predictive Observations Through April 11",
-        caption=(
-            "Posterior predictive medians and central 90% intervals for simulated observations.\n"
-            "The dashed line separates March 30 from March 31; the dotted ED segment connects medians only.\n"
-            "Hospital bands describe weekly totals, not daily counts. ED estimates and forecasts are fully reported counts."
-        ),
     )
-    + theme_tutorial
+    + theme_observation_dates
     + p9.theme(
         figure_size=(12, 9),
         legend_position="top",
         plot_title=p9.element_text(ha="left"),
-        plot_caption=p9.element_text(ha="left"),
     )
 )
 ```

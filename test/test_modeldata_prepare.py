@@ -292,7 +292,8 @@ def test_shared_window_and_partial_week_prediction(
     np.testing.assert_array_equal(data.model_kwargs["monday"]["obs"], [4])
     request = data.for_prediction(end_date="2026-01-17")
     counts = request.output_rows.filter(
-        (pl.col("observation") == "counts") & (pl.col("quantity") == "observed")
+        (pl.col("observation") == "counts")
+        & (pl.col("quantity") == "posterior_predictive")
     )
     assert counts["period_start"].to_list() == [date(2026, 1, 4), date(2026, 1, 11)]
     assert counts["period_end"].to_list() == [date(2026, 1, 10), date(2026, 1, 17)]
