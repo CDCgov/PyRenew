@@ -1,7 +1,6 @@
 """Generate the fictional January–March 2026 modeldata tutorial snapshot.
 
 Run ``python -m pyrenew.datasets.datagen_modeldata`` from the repository root.
-Add ``--plot`` to also write the README wave figure (requires Matplotlib).
 The three signals share a prescribed infection curve; no model fitting is used.
 """
 
@@ -261,76 +260,18 @@ def generate_modeldata_example(
     )
 
 
-def plot_infection_waves(
-    output_path: Path = OUTPUT_DIR / "infection_waves.svg",
-) -> None:
-    """Plot this example's baseline, two infection waves, and their total.
-
-    Parameters
-    ----------
-    output_path
-        Destination for the figure. Its parent directory must exist.
-
-    Notes
-    -----
-    Uses the generator's constants and requires Matplotlib. The plot extends
-    30 days beyond the snapshot to show the second wave's peak.
-    """
-    import matplotlib.dates as mdates
-    import matplotlib.pyplot as plt
-
-    end = AS_OF + timedelta(days=30)
-    dates = [
-        FIRST_WEEK_START + timedelta(days=i)
-        for i in range((end - FIRST_WEEK_START).days + 1)
-    ]
-    days = np.array([(day - START).days for day in dates], dtype=float)
-    waves = _infection_waves(days, WAVES)
-    total = INFECTION_BASELINE + np.sum(waves, axis=0)
-
-    fig, axis = plt.subplots(figsize=(11, 5), layout="constrained")
-    axis.axvspan(AS_OF, end, color="#f0f1f3")
-    axis.axhline(INFECTION_BASELINE, color="gray", linestyle="--", label="Baseline")
-    for i, wave in enumerate(waves, start=1):
-        axis.plot(dates, wave, linewidth=2, label=f"Wave {i}")
-    axis.plot(
-        dates, total, color="#263746", linewidth=2.5, label="Baseline + both waves"
-    )
-    axis.axvline(AS_OF, color="gray", linestyle=":", label=f"{AS_OF:%b %d} snapshot")
-    axis.xaxis.set_major_locator(mdates.MonthLocator(bymonthday=(1, 15)))
-    axis.xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
-    axis.set(
-        xlim=(FIRST_WEEK_START, end),
-        ylim=(0, max(total) * 1.1),
-        xlabel=f"Date · {START.year}",
-        ylabel="Prescribed infections per day",
-        title="Prescribed infection trajectory used to generate the observations",
-    )
-    axis.legend(loc="upper right", frameon=False)
-    with plt.rc_context({"svg.hashsalt": "modeldata_example"}):
-        fig.savefig(output_path, dpi=180, facecolor="white", metadata={"Date": None})
-    plt.close(fig)
-
-
 def main() -> None:
-    """Generate the example data and optionally its infection-wave figure."""
+    """Generate the example observation tables, daily truth, and metadata."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--output-dir",
         type=Path,
         default=OUTPUT_DIR,
-        help="Directory for the generated data and optional figure.",
+        help="Directory for the generated data.",
     )
     parser.add_argument("--seed", type=int, default=20260331, help="Simulation seed.")
-    parser.add_argument(
-        "--plot",
-        action="store_true",
-        help="Also save infection_waves.svg; requires Matplotlib.",
-    )
     args = parser.parse_args()
     generate_modeldata_example(output_dir=args.output_dir, seed=args.seed)
-    if args.plot:
-        plot_infection_waves(output_path=args.output_dir / "infection_waves.svg")
 
 
 if __name__ == "__main__":
