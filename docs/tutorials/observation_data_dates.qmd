@@ -715,7 +715,7 @@ In this section we use the fitted model's posterior draws to forecast hospital a
 We prepare prediction inputs from the existing ModelData object, generate predictions, and attach dates and signal labels to the resulting draws.
 
 For fitting, the supplied observations determined the shared training window.
-For forecasting, we specify an end_date through which the model should generate predictions.
+For forecasting, we specify an `end_date` through which the model should generate predictions.
 Each signal retains its observation frequency: hospital predictions are weekly totals, while ED and wastewater predictions are daily.
 
 Using March 31 as the forecast reference date, we will forecast through April 11.
