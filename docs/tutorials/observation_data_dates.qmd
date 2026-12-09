@@ -523,7 +523,11 @@ recent_observations = data.aligned_observations.filter(
 ```{python}
 #| label: fig-aligned-observations
 #| echo: false
-#| fig-alt: "Observation availability, March 22–30. Blue cells contain supplied observations used in fitting; red cells indicate missing observations, and gray cells indicate an incomplete hospital reporting week. Red and gray cells contribute no likelihood. The daily grid illustrates availability without adding rows to the model inputs."
+#| fig-alt: >-
+#|   Observation availability, March 22–30.
+#|   Blue cells contain supplied observations used in fitting; red cells indicate missing observations, and gray cells indicate an incomplete hospital reporting week.
+#|   Red and gray cells contribute no likelihood.
+#|   The daily grid illustrates availability without adding rows to the model inputs.
 
 aligned_plot_data = pd.DataFrame(recent_observations.to_dicts())
 for column in ["period_start", "period_end"]:
@@ -817,7 +821,14 @@ The fitted timeline ends March 30; the first hospital forecast covers March 29--
 ```{python}
 #| label: fig-signal-forecasts
 #| echo: false
-#| fig-alt: "Three panels show posterior predictive medians and central 90 percent intervals for simulated observations. Gray marks show fitted-period summaries and blue marks show forecasts. A dashed boundary lies between March 30 and March 31. A neutral dotted line joins only the ED medians on those dates; their interval bands remain separate. Hospital bands describe weekly totals, not daily counts, and span full weeks, including March 29–April 4 across the boundary. ED estimates and forecasts are fully reported counts. Fitted wastewater summaries use supplied sample dates."
+#| fig-alt: >-
+#|   Three panels show posterior predictive medians and central 90 percent intervals for simulated observations.
+#|   Gray marks show fitted-period summaries and blue marks show forecasts.
+#|   A dashed boundary lies between March 30 and March 31.
+#|   A neutral dotted line joins only the ED medians on those dates; their interval bands remain separate.
+#|   Hospital bands describe weekly totals, not daily counts, and span full weeks, including March 29–April 4 across the boundary.
+#|   ED estimates and forecasts are fully reported counts.
+#|   Fitted wastewater summaries use supplied sample dates.
 
 prediction_plot_data = pd.DataFrame(prediction_summary.to_dicts())
 signal_labels = {
