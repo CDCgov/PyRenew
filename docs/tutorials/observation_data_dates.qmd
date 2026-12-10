@@ -758,16 +758,17 @@ Daily forecasts begin March 31, the day after the shared training window ends---
 
 #### Generate posterior predictions
 
-We pass the prepared inputs to `model.posterior_predictive()` and request the outputs listed in `prediction.return_sites`.
+We pass the prepared inputs to `model.posterior_predictive()` and request the observation outputs listed in `prediction.return_sites`, plus latent Rt for the plot below.
 This uses the fitted posterior draws without refitting the model.
 Reporting adjustment is disabled for prediction, so the ED outputs represent fully reported counts.
 
 ```{python}
 #| label: generate-posterior-predictions
 
+rt_site = f"{model.latent.name}::rt_subpop_adjusted"
 predictive_samples = model.posterior_predictive(
     rng_key=random.key(43),
-    numpyro_predictive_args={"return_sites": prediction.return_sites},
+    numpyro_predictive_args={"return_sites": (*prediction.return_sites, rt_site)},
     population_size=metadata["population"],
     **prediction.model_kwargs,
 )
@@ -803,7 +804,8 @@ prediction_summary = (
 )
 ```
 
-Hospital predictions span complete weeks, ED predictions represent fully reported daily counts, and wastewater predictions are log concentrations at supplied sample dates during fitting and daily dates during forecasting.
+Hospital predictions represent complete weekly totals, displayed as one-day boxes on their Saturday reporting dates.
+ED predictions represent fully reported daily counts, and wastewater predictions are log concentrations at supplied sample dates during fitting and daily dates during forecasting.
 The fitted timeline ends March 30; the first hospital forecast covers March 29--April 4, spanning fitted and future days.
 
 ```{python}
@@ -811,12 +813,12 @@ The fitted timeline ends March 30; the first hospital forecast covers March 29--
 #| echo: false
 #| fig-cap: >-
 #|   Boxes show central 90 percent posterior predictive intervals, with horizontal lines at the medians.
-#|   Each box spans its observation period: a full week for hospital admissions and one day for ED visits and wastewater.
+#|   Each box is one day wide; hospital boxes show weekly totals on their Saturday reporting dates.
 #|   Gray boxes show fitted-period summaries and blue boxes show forecasts.
 #|   Diamonds show observed values, drawn on top at the observation date or week-ending date.
 #|   Hollow diamonds mark incompletely reported ED counts for March 28–30; ED predictions represent fully reported counts.
 #|   A dashed boundary lies between March 30 and March 31.
-#|   The hospital forecast for March 29–April 4 spans both sides of this boundary.
+#|   The hospital forecast for March 29–April 4 is shown on April 4.
 #|   Fitted wastewater summaries use supplied sample dates, leaving gaps between samples.
 
 prediction_plot_data = pd.DataFrame(prediction_summary.to_dicts())
@@ -837,10 +839,7 @@ for frame in [prediction_plot_data, observed_plot_data]:
         categories=list(signal_labels.values()),
         ordered=True,
     )
-prediction_plot_data["period_start"] = pd.to_datetime(
-    prediction_plot_data["period_start"]
-)
-prediction_plot_data["left"] = prediction_plot_data["period_start"] - pd.Timedelta(
+prediction_plot_data["left"] = prediction_plot_data["period_end"] - pd.Timedelta(
     hours=12
 )
 prediction_plot_data["right"] = prediction_plot_data["period_end"] + pd.Timedelta(
