@@ -150,7 +150,6 @@ def first_and_last_rows(data: pl.DataFrame) -> pd.DataFrame:
 Each hospital row contains the admission count for a Sunday--Saturday week, labeled by its Saturday `weekendingdate`.
 The available counts run from the week ending January 3 through the week ending March 28.
 March 28 is the last Saturday before the Tuesday, March 31 snapshot, so these counts cover the latest complete week.
-The example assumes that count is available in the snapshot.
 
 ```{python}
 #| label: inspect-hospital-observations
@@ -162,7 +161,7 @@ first_and_last_rows(hospital)
 
 Each ED row contains the number of visits on its `date` that have been reported in this snapshot.
 ED observations extend through March 30.
-Recent counts are incomplete because some visits have not yet been reported; we will account for this below.
+Recent counts are incomplete because some visits have not yet been reported; thus the model specifies a reporting-delay adjustment.
 
 ```{python}
 #| label: inspect-ed-observations
