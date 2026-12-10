@@ -403,7 +403,7 @@ We use a preconfigured `MultiSignalModel` with hospital, ED, and wastewater obse
 
 The example model uses population-level hospital and ED counts and subpopulation-level wastewater measurements.
 For simplicity, this dataset has one catchment, example_catchment, covering the entire fictional population.
-With multiple catchment areas, we would specify each catchment's fraction of the total population and possibly an unobserved subpopulation for people not served by any meaesured wastewater treatment plan but which would still contribute to hospital and ED counts.
+With multiple catchment areas, we would specify each catchment's fraction of the total population and possibly an unobserved subpopulation for people not served by any measured wastewater treatment plan but which would still contribute to hospital and ED counts.
 See [Latent Subpopulation Infections](latent_subpopulation_infections.md) for details on modeling infections across subpopulations.
 
 ```{python}
