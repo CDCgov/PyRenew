@@ -100,7 +100,7 @@ def _sample_counts(
 def generate_modeldata_example(
     output_dir: Path = OUTPUT_DIR, *, seed: int = 20260331
 ) -> None:
-    """Write the tutorial's three observation tables, daily truth, and metadata.
+    """Write the tutorial's three observation tables and simulation metadata.
 
     Parameters
     ----------
@@ -131,7 +131,6 @@ def generate_modeldata_example(
         }.items()
     }
     dates = dates[history_days:]
-    infections = infections[history_days:]
     ed_mean = ED_RATE * delayed["ed"] * ED_DOW[[day.weekday() for day in dates]]
     hospital_mean = HOSPITAL_RATE * delayed["hospital"]
     concentration = (
@@ -151,26 +150,21 @@ def generate_modeldata_example(
         reporting_cdf[np.clip(reporting_age, 0, len(REPORTING_PMF) - 1)],
     )
     reported_ed = rng.binomial(complete_ed, reporting_proportion)
-    truth = pl.DataFrame(
-        {
-            "date": dates,
-            "infections": infections,
-            "expected_ed_complete": ed_mean,
-            "ed_complete": complete_ed,
-            "ed_reporting_proportion": reporting_proportion,
-            "expected_ed_reported": ed_mean * reporting_proportion,
-            "ed_reported": reported_ed,
-            "expected_hospital_daily": hospital_mean,
-            "hospital_daily": daily_hospital,
-            "expected_wastewater_log_concentration": np.log(concentration),
-        }
-    )
-    ed = truth.filter(pl.col("date").is_between(START, ED_CUTOFF)).select(
-        "date",
-        pl.lit(JURISDICTION).alias("state_abb"),
-        pl.lit(DISEASE).alias("disease"),
-        pl.col("ed_reported").alias("value"),
-        pl.lit(AS_OF).alias("as_of"),
+    ed = (
+        pl.DataFrame(
+            {
+                "date": dates,
+                "value": reported_ed,
+            }
+        )
+        .filter(pl.col("date").is_between(START, ED_CUTOFF))
+        .select(
+            "date",
+            pl.lit(JURISDICTION).alias("state_abb"),
+            pl.lit(DISEASE).alias("disease"),
+            "value",
+            pl.lit(AS_OF).alias("as_of"),
+        )
     )
     n_weeks = ((HOSPITAL_END - FIRST_WEEK_START).days + 1) // 7
     hospital = pl.DataFrame(
@@ -205,7 +199,7 @@ def generate_modeldata_example(
         "as_of": AS_OF.isoformat(),
         "display_start": START.isoformat(),
         "display_end": AS_OF.isoformat(),
-        "truth_start": FIRST_WEEK_START.isoformat(),
+        "observation_start": FIRST_WEEK_START.isoformat(),
         "population": POPULATION,
         "jurisdiction": JURISDICTION,
         "disease": DISEASE,
@@ -217,7 +211,7 @@ def generate_modeldata_example(
                 for a, c, w in WAVES
             ],
             "formula": "baseline + sum(amplitude * exp(-0.5 * ((day - center) / width)**2))",
-            "history_days_before_truth_start": history_days,
+            "history_days_before_observation_start": history_days,
         },
         "ed": {
             "reporting_cutoff_date": ED_CUTOFF.isoformat(),
@@ -252,7 +246,6 @@ def generate_modeldata_example(
         "daily_ed_visits.csv": ed,
         "weekly_hospital_admissions.csv": hospital,
         "wastewater.csv": wastewater,
-        "daily_truth.csv": truth,
     }.items():
         frame.write_csv(output_dir / filename)
     (output_dir / "metadata.json").write_text(
@@ -261,7 +254,7 @@ def generate_modeldata_example(
 
 
 def main() -> None:
-    """Generate the example observation tables, daily truth, and metadata."""
+    """Generate the example observation tables and simulation metadata."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--output-dir",

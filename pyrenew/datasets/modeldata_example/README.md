@@ -1,26 +1,22 @@
-# Observation dates tutorial data
+# Synthetic observation data for 3 signals
 
-Fictional observations for a population of 1,000,000, viewed as of March 31, 2026.
-These data illustrate how to prepare observations with different date coverage.
+Fictional observations for a population of 1,000,000, in a snapshot retrieved on March 31, 2026.
 The fictional jurisdiction is `XX`, and the disease label is `covid`.
 The observation columns resemble surveillance feeds, but are not exact copies of a CDC schema.
 
 The display window is January 1–March 31.
 The three observation tables have different coverage:
 
-  | File                             | Rows | Dates                                      | Values                                                         |
-  | -------------------------------- | ---: | ------------------------------------------ | -------------------------------------------------------------- |
-  | `weekly_hospital_admissions.csv` |   13 | Weeks ending January 3–March 28            | Weekly counts, Sunday through Saturday                         |
-  | `daily_ed_visits.csv`            |   89 | January 1–March 30                         | Daily counts reported by the March 30 reporting reference date |
-  | `wastewater.csv`                 |   21 | Irregular sample dates, January 5–March 27 | Concentration in copies/mL                                     |
-
-`daily_truth.csv` contains 94 days, December 28–March 31, including the four December days needed for the first hospital week.
-It contains simulated infections, complete counts, reporting proportions, and expected values for illustrations.
-**Do not supply this table as observations.** In particular, its March 31 `ed_reported=0` means no reports are available under the simulated cutoff; there is no March 31 row in the ED observation table.
+  | File                             | Rows | Dates                                      | Values                                                  |
+  | -------------------------------- | ---: | ------------------------------------------ | ------------------------------------------------------- |
+  | `weekly_hospital_admissions.csv` |   13 | Weeks ending January 3–March 28            | Weekly counts, Sunday through Saturday                  |
+  | `daily_ed_visits.csv`            |   89 | January 1–March 30                         | Daily counts, with incomplete reporting for recent days |
+  | `wastewater.csv`                 |   21 | Irregular sample dates, January 5–March 27 | Concentration in copies/mL                              |
 
 `metadata.json` records the seed, snapshot and display dates, population, PMFs, rates, and noise parameters.
-The as-of date and ED reporting reference date are separate metadata.
-Each observation table also includes `as_of=2026-03-31`, identifying the snapshot rather than the observation date.
+The snapshot was retrieved on March 31, recorded as `as_of=2026-03-31` in each observation table.
+To apply a reporting-delay distribution, we may need to anchor reporting ages to a different date, so we also supply a `reporting_cutoff_date`.
+In this example, the ED `reporting_cutoff_date` is March 30 and is stored in `metadata.json`.
 There is no reporting cutoff for hospitalizations or wastewater.
 Hospital counts include the latest complete Sunday–Saturday week before the Tuesday, March 31 snapshot, ending March 28.
 The example assumes those hospital counts are available; it does not simulate a publication schedule.
@@ -37,7 +33,6 @@ metadata = datasets.load_modeldata_example_metadata()
 hospital = tables["hospital"]
 ed = tables["ed"]
 wastewater = tables["wastewater"]
-truth = tables["truth"]
 ```
 
 The loader returns Polars tables with parsed dates.
@@ -47,7 +42,6 @@ The columns are:
 - Hospital: `weekendingdate`, `jurisdiction`, `hospital_admissions`, `as_of`.
 - ED: `date`, `state_abb`, `disease`, `value`, `as_of`.
 - Wastewater: `sample_collect_date`, `wwtp_name`, `lab_id`, `pcr_target_avg_conc`, `pcr_target_units`, `as_of`.
-- Truth: `date`, `infections`, `expected_ed_complete`, `ed_complete`, `ed_reporting_proportion`, `expected_ed_reported`, `ed_reported`, `expected_hospital_daily`, `hospital_daily`, `expected_wastewater_log_concentration`.
 
 For a configured model with observation names `hospital`, `ed`, and `wastewater`, create inputs as follows:
 
@@ -103,7 +97,6 @@ The first wave has amplitude 2,200 and width 17 days; the second has amplitude 1
 For each wave, the generator computes `amplitude * exp(-0.5 * ((day - center) / width)**2)`.
 The second wave's rise overlaps the first wave's decline, producing the renewed rise near the snapshot date.
 The shaded period extends the same formula through April 30 to show the second peak; it is an illustration of the synthetic input, not a fitted forecast.
-The saved truth table still ends on March 31.
 
 Hospital daily expected counts are delayed infections multiplied by an ascertainment rate.
 Daily negative-binomial draws are summed over complete Sunday–Saturday weeks.
@@ -117,7 +110,7 @@ Then draw the reports available from each complete count using a binomial distri
 This makes the observed reports a subset of the complete simulated visits.
 
 The reporting-delay PMF is `[0.4, 0.3, 0.2, 0.1]` for delays of zero through three days.
-With a March 30 reporting reference date, reporting proportions are 100% through March 27, 90% on March 28, 70% on March 29, and 40% on March 30.
+With `reporting_cutoff_date="2026-03-30"`, reporting proportions are 100% through March 27, 90% on March 28, 70% on March 29, and 40% on March 30.
 These are expected proportions, not exact fractions in every sampled count.
 
 The Monday–Sunday ED multipliers are `[1.20, 1.05, 0.98, 0.94, 0.88, 0.80, 1.15]`.
@@ -144,7 +137,7 @@ python -m pyrenew.datasets.datagen_modeldata
 ```
 
 The default seed is `20260331`.
-This replaces the four CSV files and `metadata.json`, leaving this README intact.
+This replaces the three observation CSV files and `metadata.json`, leaving this README intact.
 To write a separate realization, call `generate_modeldata_example(output_dir=Path(...), seed=...)` from `pyrenew.datasets.datagen_modeldata`.
 
 The command also accepts `--output-dir` and `--seed` to generate a separate realization.

@@ -4,7 +4,7 @@
   "as_of": "2026-03-31",
   "display_start": "2026-01-01",
   "display_end": "2026-03-31",
-  "truth_start": "2025-12-28",
+  "observation_start": "2025-12-28",
   "population": 1000000,
   "jurisdiction": "XX",
   "disease": "covid",
@@ -29,7 +29,7 @@
       }
     ],
     "formula": "baseline + sum(amplitude * exp(-0.5 * ((day - center) / width)**2))",
-    "history_days_before_truth_start": 10
+    "history_days_before_observation_start": 10
   },
   "ed": {
     "reporting_cutoff_date": "2026-03-30",

@@ -16,12 +16,13 @@ from pyrenew.modeldata import ObservationData, SubpopulationData, prepare_model_
 from test.test_helpers import count_process
 
 
-def test_snapshot_periods_and_reporting() -> None:
-    """Reconcile observed counts to daily truth and independently dated reporting ages."""
+def test_snapshot_dates_and_columns() -> None:
+    """Check the bundled observation tables' coverage, labels, and value types."""
     tables = load_modeldata_example()
     metadata = load_modeldata_example_metadata()
-    hospital, ed, wastewater, truth = (
-        tables[name] for name in ("hospital", "ed", "wastewater", "truth")
+    assert set(tables) == {"hospital", "ed", "wastewater"}
+    hospital, ed, wastewater = (
+        tables[name] for name in ("hospital", "ed", "wastewater")
     )
     assert metadata["as_of"] == "2026-03-31"
     assert metadata["ed"]["reporting_cutoff_date"] == "2026-03-30"
@@ -37,32 +38,12 @@ def test_snapshot_periods_and_reporting() -> None:
     assert hospital.height == 13
     assert hospital["weekendingdate"].min() == date(2026, 1, 3)
     assert hospital["weekendingdate"].max() == date(2026, 3, 28)
-    assert truth["date"].min() == date(2025, 12, 28)
-    assert truth["date"].max() == date(2026, 3, 31)
-    for week_end, count in hospital.select(
-        "weekendingdate", "hospital_admissions"
-    ).iter_rows():
-        assert week_end.weekday() == 5
-        week = truth.filter(
-            pl.col("date").is_between(week_end - timedelta(days=6), week_end)
-        )
-        assert week.height == 7
-        assert count == week["hospital_daily"].sum()
-
-    tail = truth.filter(pl.col("date") >= date(2026, 3, 27))
-    np.testing.assert_allclose(tail["ed_reporting_proportion"], [1, 0.9, 0.7, 0.4, 0])
-    np.testing.assert_allclose(
-        truth["expected_ed_reported"],
-        truth["expected_ed_complete"] * truth["ed_reporting_proportion"],
-    )
-    assert (truth["ed_reported"] <= truth["ed_complete"]).all()
-    complete = truth.filter(pl.col("date") <= date(2026, 3, 27))
-    assert complete["ed_reported"].equals(complete["ed_complete"])
-    assert ed["value"].equals(
-        truth.filter(pl.col("date").is_between(date(2026, 1, 1), date(2026, 3, 30)))[
-            "ed_reported"
-        ]
-    )
+    assert hospital["weekendingdate"].to_list() == [
+        date(2026, 1, 3) + timedelta(weeks=i) for i in range(13)
+    ]
+    for counts in (ed["value"], hospital["hospital_admissions"]):
+        assert counts.dtype.is_integer()
+        assert (counts >= 0).all()
     sample_dates = wastewater["sample_collect_date"]
     assert (sample_dates.min(), sample_dates.max()) == (
         date(2026, 1, 5),
@@ -166,7 +147,6 @@ def test_regenerate_example(tmp_path: Path) -> None:
         "hospital": "weekly_hospital_admissions.csv",
         "ed": "daily_ed_visits.csv",
         "wastewater": "wastewater.csv",
-        "truth": "daily_truth.csv",
     }.items():
         assert_frame_equal(
             tables[name],
@@ -176,3 +156,9 @@ def test_regenerate_example(tmp_path: Path) -> None:
         json.loads((tmp_path / "metadata.json").read_text())
         == load_modeldata_example_metadata()
     )
+    assert {path.name for path in tmp_path.iterdir()} == {
+        "daily_ed_visits.csv",
+        "weekly_hospital_admissions.csv",
+        "wastewater.csv",
+        "metadata.json",
+    }

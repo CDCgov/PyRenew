@@ -8,19 +8,18 @@ import polars as pl
 
 
 def load_modeldata_example() -> dict[str, pl.DataFrame]:
-    """Load dated hospital counts, ED counts, wastewater samples, and simulated truth.
+    """Load dated hospital counts, ED counts, and wastewater samples.
 
     Returns
     -------
     dict[str, pl.DataFrame]
-        Tables keyed by ``hospital``, ``ed``, ``wastewater``, and ``truth``, with
+        Tables keyed by ``hospital``, ``ed``, and ``wastewater``, with
         dates parsed as Polars dates. The March 31, 2026 snapshot contains weekly
         hospital counts through March 28, daily ED counts through March 30, and
         irregular wastewater samples through March 27. Observation tables retain
         their feed column names and include an ``as_of`` date. Wastewater values
         are concentrations in copies/mL; take their natural log when preparing
-        inputs for the tutorial's measurement process. The truth table is for plotting
-        and comparison; it is not an observation input. See
+        inputs for the tutorial's measurement process. See
         ``load_modeldata_example_metadata()`` for the reporting cutoff and PMFs.
     """
     directory = files("pyrenew.datasets") / "modeldata_example"
@@ -28,7 +27,6 @@ def load_modeldata_example() -> dict[str, pl.DataFrame]:
         "hospital": "weekly_hospital_admissions.csv",
         "ed": "daily_ed_visits.csv",
         "wastewater": "wastewater.csv",
-        "truth": "daily_truth.csv",
     }
     tables: dict[str, pl.DataFrame] = {}
     for name, filename in filenames.items():
