@@ -40,7 +40,7 @@ Counts remain integers.
 The columns are:
 
 - Hospital: `weekendingdate`, `jurisdiction`, `hospital_admissions`, `as_of`.
-- ED: `date`, `state_abb`, `disease`, `value`, `as_of`.
+- ED visits: `date`, `state_abb`, `disease`, `value`, `as_of`.
 - Wastewater: `sample_collect_date`, `wwtp_name`, `lab_id`, `pcr_target_avg_conc`, `pcr_target_units`, `as_of`.
 
 For a configured model with observation names `hospital`, `ed`, and `wastewater`, create inputs as follows:
