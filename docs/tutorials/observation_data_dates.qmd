@@ -92,6 +92,15 @@ For this example we use a preconfigured model with three observation processes:
 We use three synthetic datasets for a fictional population of one million people: weekly hospital admissions, daily emergency department (ED) visits, and irregular wastewater measurements.
 The [example dataset reference](../reference/modeldata_example/index.md) describes how the data were generated and the simulation parameters.
 
+Preparing these data involves two tasks:
+
+- *Construct a shared model timeline.* `pyrenew.modeldata` uses the supplied observation dates and periods to construct a timeline covering all three signals, accounting for their different frequencies and date coverage.
+
+- *Account for incomplete reporting where needed.* Based on our knowledge of each signal's data feed, we configure reporting-delay adjustment separately for each observation process.
+  In this example, only the ED process includes a reporting-delay distribution.
+  Its `ObservationData` must supply a `reporting_cutoff_date` alongside the observation dates and counts.
+  This date anchors the reporting ages used to calculate completeness.
+
 The synthetic data files have separate columns for the observation date, value, and `as_of` date, which identifies the data snapshot available on that date.
 The loaders return Polars data frames with dates already parsed.
 
@@ -107,20 +116,12 @@ ed = tables["ed"]
 wastewater = tables["wastewater"]
 ```
 
-Suppose today is March 31, 2026, and we want to forecast from today through April 11 using the latest available data.
-Each dataset has `as_of=2026-03-31`, identifying the snapshot available today.
-In the code, we store this date as `as_of_date`.
+Suppose today is March 31, 2026, and we want to forecast from today through April 11 using the data available as of today.
+In that case, all datasets will have `as_of` date of 2026-03-31.
+Note that we could use datasets pulled on different dates, in which case the `as_of` dates would differ; the `as_of` column isn't used when aligning the observation data to the common model timeline and reporting-delay adjustments are configured separately for each signal, with the appropriate `reporting_cutoff_date` specified accordingly.
 
 Each feed has its own observation periods and reporting schedule.
 Hospital counts extend through the week ending March 28, ED counts through March 30, and wastewater measurements through March 27.
-Preparing these data involves two tasks:
-
-- *Construct a shared model timeline.* `pyrenew.modeldata` uses the supplied observation dates and periods to construct a timeline covering all three signals, accounting for their different frequencies and date coverage.
-
-- *Account for incomplete reporting where needed.* Based on our knowledge of each signal's data feed, we configure reporting-delay adjustment separately for each observation process.
-  In this example, only the ED process includes a reporting-delay distribution.
-  Its `ObservationData` must supply a `reporting_cutoff_date` alongside the observation dates and counts.
-  This date anchors the reporting ages used to calculate completeness.
 
 The tables below show the first and last row of each dataset; `…` represents the intervening rows.
 
