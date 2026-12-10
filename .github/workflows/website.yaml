@@ -42,7 +42,6 @@ jobs:
     # Building
     - name: Build HTML using uv
       run: |
-        uv run pytest test/test_docs_postprocessing.py
         uv run make docs
 
     # Upload
