@@ -464,7 +464,6 @@ Because the model uses subpopulation-level wastewater measurements, we also defi
 subpopulations = SubpopulationData([['example_catchment', 1.0]])
 ```
 
-
 #### Call `prepare_model_data()`
 
 The model defines how each signal relates to infections, including its observation frequency and any reporting-delay adjustment.
