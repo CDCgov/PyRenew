@@ -454,17 +454,26 @@ observations = {
 }
 ```
 
+Because the model uses subpopulation-level wastewater measurements, we also define a `SubpopulationData` object.
+
+```{python}
+#| label: create-subpopulations-data
+#| echo: true
+#| code-fold: false
+
+subpopulations = SubpopulationData([['example_catchment', 1.0]])
+```
+
+
 #### Call `prepare_model_data()`
 
 The model defines how each signal relates to infections, including its observation frequency and any reporting-delay adjustment.
 `prepare_model_data()` uses that configuration to align the observations and create the arguments needed by `model.run()`.
-We use `SubpopulationData` to specify each subpopulation's name and fraction of the total population.
 
 ```{python}
 #| label: prepare-model-data
 #| echo: true
-
-subpopulations = SubpopulationData(metadata["subpopulations"])
+#| code-fold: false
 
 data = prepare_model_data(
     model,
@@ -765,10 +774,9 @@ Reporting adjustment is disabled for prediction, so the ED outputs represent ful
 ```{python}
 #| label: generate-posterior-predictions
 
-rt_site = f"{model.latent.name}::rt_subpop_adjusted"
 predictive_samples = model.posterior_predictive(
     rng_key=random.key(43),
-    numpyro_predictive_args={"return_sites": (*prediction.return_sites, rt_site)},
+    numpyro_predictive_args={"return_sites": prediction.return_sites},
     population_size=metadata["population"],
     **prediction.model_kwargs,
 )
