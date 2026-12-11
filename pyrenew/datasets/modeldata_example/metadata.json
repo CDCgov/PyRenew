@@ -1,0 +1,123 @@
+{
+  "description": "Fictional data for the observation dates tutorial; not surveillance estimates.",
+  "seed": 20260331,
+  "as_of": "2026-03-31",
+  "display_start": "2026-01-01",
+  "display_end": "2026-03-31",
+  "observation_start": "2025-12-28",
+  "population": 1000000,
+  "jurisdiction": "XX",
+  "disease": "covid",
+  "subpopulations": [
+    [
+      "example_catchment",
+      1.0
+    ]
+  ],
+  "infections": {
+    "baseline": 700.0,
+    "waves": [
+      {
+        "amplitude": 2200.0,
+        "center_days_after_jan_1": 37.0,
+        "width_days": 17.0
+      },
+      {
+        "amplitude": 1500.0,
+        "center_days_after_jan_1": 105.0,
+        "width_days": 18.0
+      }
+    ],
+    "formula": "baseline + sum(amplitude * exp(-0.5 * ((day - center) / width)**2))",
+    "history_days_before_observation_start": 10
+  },
+  "ed": {
+    "reporting_cutoff_date": "2026-03-30",
+    "reporting_delay_pmf": [
+      0.4,
+      0.3,
+      0.2,
+      0.1
+    ],
+    "infection_to_event_pmf": [
+      0.0,
+      0.1,
+      0.3,
+      0.35,
+      0.2,
+      0.05
+    ],
+    "ascertainment_rate": 0.05,
+    "day_of_week_effects_monday_first": [
+      1.2,
+      1.05,
+      0.98,
+      0.94,
+      0.88,
+      0.8,
+      1.15
+    ],
+    "negative_binomial_concentration": 60.0
+  },
+  "hospital": {
+    "last_week_end": "2026-03-28",
+    "week_start": "Sunday",
+    "week_end": "Saturday",
+    "infection_to_event_pmf": [
+      0.0,
+      0.02,
+      0.04,
+      0.08,
+      0.12,
+      0.16,
+      0.18,
+      0.16,
+      0.12,
+      0.08,
+      0.04
+    ],
+    "ascertainment_rate": 0.015,
+    "daily_negative_binomial_concentration": 20.0,
+    "reporting_adjustment": false
+  },
+  "wastewater": {
+    "sample_dates": [
+      "2026-01-05",
+      "2026-01-08",
+      "2026-01-12",
+      "2026-01-16",
+      "2026-01-19",
+      "2026-01-23",
+      "2026-01-29",
+      "2026-02-02",
+      "2026-02-05",
+      "2026-02-09",
+      "2026-02-13",
+      "2026-02-18",
+      "2026-02-23",
+      "2026-02-26",
+      "2026-03-02",
+      "2026-03-05",
+      "2026-03-09",
+      "2026-03-13",
+      "2026-03-18",
+      "2026-03-23",
+      "2026-03-27"
+    ],
+    "shedding_pmf": [
+      0.0,
+      0.1,
+      0.2,
+      0.25,
+      0.2,
+      0.15,
+      0.1
+    ],
+    "genome_copies_per_infection": 1000000000.0,
+    "ml_per_person_per_day": 150000.0,
+    "log_scale_noise_sd": 0.25,
+    "value_scale": "concentration in copies/mL",
+    "model_value_scale": "natural log of concentration in copies/mL",
+    "reporting_adjustment": false
+  }
+}

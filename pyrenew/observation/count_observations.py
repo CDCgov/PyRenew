@@ -19,6 +19,7 @@ from pyrenew.observation.types import ObservationSample
 from pyrenew.time import (
     daily_to_weekly,
     get_sequential_day_of_week_indices,
+    validate_dow,
 )
 
 
@@ -419,6 +420,9 @@ class CountObservation(BaseObservationProcess):
             return predicted_daily
         if first_day_dow is None:
             raise ValueError("first_day_dow is required when aggregation == 'weekly'")
+        _, n_periods = self.count_calendar(predicted_daily.shape[0], first_day_dow)
+        if n_periods == 0:
+            return predicted_daily[:0]
         return daily_to_weekly(
             predicted_daily,
             input_data_first_dow=first_day_dow,
@@ -545,6 +549,7 @@ class CountObservation(BaseObservationProcess):
         self,
         period_end_times: ArrayLike,
         first_day_dow: int | None,
+        n_total: int,
     ) -> jnp.ndarray:
         """
         Convert daily-axis period-end indices to period-grid indices.
@@ -561,39 +566,46 @@ class CountObservation(BaseObservationProcess):
             Day-of-week index of element 0 of the daily axis. Required
             when ``aggregation == "weekly"``.
 
+        n_total
+            Length of the full daily axis.
+
         Returns
         -------
         jnp.ndarray
             Period-grid indices, one per entry in ``period_end_times``.
         """
         P = self.aggregation_period
-        offset = self._compute_period_offset(first_day_dow, self.start_dow)
+        offset, _ = self.count_calendar(n_total, first_day_dow)
         return (jnp.asarray(period_end_times) - offset - (P - 1)) // P
 
-    def _n_periods(self, n_total: int, first_day_dow: int | None) -> int:
-        """
-        Return the number of complete reporting periods in ``n_total`` days.
+    def count_calendar(
+        self, n_total: int, first_day_dow: int | None
+    ) -> tuple[int, int]:
+        """Return the daily offset and number of complete reporting periods.
 
         Parameters
         ----------
         n_total
-            Total number of daily time steps (``n_init + n_days_post_init``).
+            Length of the full daily axis, including initialization.
         first_day_dow
-            Day-of-week index of element 0 of the daily axis. Required
-            when ``aggregation == "weekly"``.
+            Weekday of its first date (Monday is zero). Required for weekly counts.
 
         Returns
         -------
-        int
-            ``n_total`` when ``aggregation == "daily"``; otherwise the
-            number of complete weekly periods after trimming the
-            leading partial week.
+        tuple[int, int]
+            Offset to the first period and number of complete periods. Daily
+            counts always have offset zero, regardless of ``start_dow``.
         """
-        if self.aggregation == "daily":
-            return n_total
-        P = self.aggregation_period
-        offset = self._compute_period_offset(first_day_dow, self.start_dow)
-        return (n_total - offset) // P
+        if self.aggregation == "weekly":
+            if first_day_dow is None:
+                raise ValueError("first_day_dow is required for weekly counts")
+            validate_dow(first_day_dow, "first_day_dow")
+        offset = (
+            0
+            if self.aggregation == "daily"
+            else self._compute_period_offset(first_day_dow, self.start_dow)
+        )
+        return offset, max(0, (n_total - offset) // self.aggregation_period)
 
 
 class PopulationCounts(CountObservation):
@@ -649,6 +661,7 @@ class PopulationCounts(CountObservation):
         obs: ArrayLike | None = None,
         period_end_times: ArrayLike | None = None,
         first_day_dow: int | None = None,
+        right_truncation_offset: int | None = None,
         **kwargs: object,
     ) -> None:
         """
@@ -673,6 +686,9 @@ class PopulationCounts(CountObservation):
             (0=Monday, 6=Sunday, ISO convention). Required when
             ``aggregation == "weekly"`` so weekly observation periods can be
             aligned to the shared daily model axis.
+        right_truncation_offset
+            Reporting cutoff minus the final day of the modeled axis, in days.
+            Negative offsets place the cutoff before the final day.
         **kwargs
             Additional keyword arguments (ignored).
 
@@ -689,7 +705,7 @@ class PopulationCounts(CountObservation):
             if self.aggregation == "daily":
                 self._validate_obs_dense(obs, n_total)
                 return
-            n_periods = self._n_periods(n_total, first_day_dow)
+            n_periods = self.count_calendar(n_total, first_day_dow)[1]
             obs = jnp.asarray(obs)
             if obs.ndim != 1:
                 raise ValueError(
@@ -710,7 +726,7 @@ class PopulationCounts(CountObservation):
                 f"Observation '{self.name}': period_end_times is required "
                 f"when reporting_schedule='irregular' and obs is provided."
             )
-        offset = self._compute_period_offset(first_day_dow, self.start_dow)
+        offset, _ = self.count_calendar(n_total, first_day_dow)
         self._validate_period_end_times(
             period_end_times, n_total, offset, self.aggregation_period
         )
@@ -791,7 +807,9 @@ class PopulationCounts(CountObservation):
                     f"Observation '{self.name}': period_end_times is "
                     f"required when reporting_schedule == 'irregular'"
                 )
-            period_idx = self._period_indices(period_end_times, first_day_dow)
+            period_idx = self._period_indices(
+                period_end_times, first_day_dow, infections.shape[0]
+            )
             observed = self.noise.sample(
                 name=self._sample_site_name("obs"),
                 predicted=predicted[period_idx],
@@ -855,6 +873,7 @@ class SubpopulationCounts(CountObservation):
         period_end_times: ArrayLike | None = None,
         first_day_dow: int | None = None,
         subpop_indices: ArrayLike | None = None,
+        right_truncation_offset: int | None = None,
         **kwargs: object,
     ) -> None:
         """
@@ -887,6 +906,9 @@ class SubpopulationCounts(CountObservation):
             columns appear in ``obs``. For
             ``reporting_schedule="irregular"``: shape ``(n_obs,)``
             with one subpopulation per observation.
+        right_truncation_offset
+            Reporting cutoff minus the final day of the modeled axis, in days.
+            Negative offsets place the cutoff before the final day.
         **kwargs
             Additional keyword arguments (ignored).
 
@@ -910,7 +932,7 @@ class SubpopulationCounts(CountObservation):
         if self.reporting_schedule == "regular":
             if obs is None:
                 return
-            n_periods = self._n_periods(n_total, first_day_dow)
+            n_periods = self.count_calendar(n_total, first_day_dow)[1]
             obs = jnp.asarray(obs)
             if obs.ndim != 2:
                 raise ValueError(
@@ -940,7 +962,7 @@ class SubpopulationCounts(CountObservation):
                 f"Observation '{self.name}': period_end_times is required "
                 f"when reporting_schedule='irregular' and obs is provided."
             )
-        offset = self._compute_period_offset(first_day_dow, self.start_dow)
+        offset, _ = self.count_calendar(n_total, first_day_dow)
         self._validate_period_end_times(
             period_end_times, n_total, offset, self.aggregation_period
         )
@@ -1041,7 +1063,9 @@ class SubpopulationCounts(CountObservation):
                     f"Observation '{self.name}': period_end_times is "
                     f"required when reporting_schedule == 'irregular'"
                 )
-            period_idx = self._period_indices(period_end_times, first_day_dow)
+            period_idx = self._period_indices(
+                period_end_times, first_day_dow, infections.shape[0]
+            )
             observed = self.noise.sample(
                 name=self._sample_site_name("obs"),
                 predicted=predicted[period_idx, subpop_indices],

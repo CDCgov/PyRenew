@@ -11,6 +11,7 @@ to run tests with 32-bit floats.
 """
 
 from collections.abc import Callable
+from math import log10
 
 import jax
 import jax.numpy as jnp
@@ -22,6 +23,7 @@ from pyrenew.deterministic import DeterministicPMF, DeterministicVariable
 from pyrenew.latent import (
     MobilitySubpopulationInfections,
     PopulationInfections,
+    RandomWalk,
     SubpopulationInfections,
 )
 from pyrenew.metaclass import RandomVariable
@@ -35,7 +37,13 @@ from pyrenew.observation import (
 )
 from pyrenew.randomvariable import DistributionalVariable, VectorizedVariable
 from pyrenew.time import MMWR_WEEK
-from test.test_helpers import fixed_ar1, fixed_random_walk
+from test.test_helpers import (
+    ConcreteMeasurementObservation,
+    count_process,
+    fixed_ar1,
+    fixed_random_walk,
+    latent_builder,
+)
 
 # =============================================================================
 # PMF Fixtures
@@ -984,3 +992,79 @@ def constant_temporal_process():
         Instance whose ``sample`` returns zeros of the requested shape.
     """
     return ConstantTemporalProcess()
+
+
+@pytest.fixture
+def modeldata_model_factory() -> Callable[..., MultiSignalModel]:
+    """Create fresh dated-data models with three initialization days.
+
+    Returns
+    -------
+    Callable[..., MultiSignalModel]
+        Factory for population or subpopulation counts with the requested calendar.
+    """
+
+    def make(
+        *,
+        subpop: bool = False,
+        weekly: bool = False,
+        irregular: bool = False,
+        reporting: bool = False,
+    ) -> MultiSignalModel:
+        """Build a small model with three initialization days and one count process.
+
+        Returns
+        -------
+        MultiSignalModel
+            Builder-created model with a single count process.
+        """
+        process = RandomWalk(innovation_sd_rv=DeterministicVariable("sd", 0.01))
+        builder = latent_builder(
+            SubpopulationInfections if subpop else PopulationInfections,
+            **(
+                {"baseline_rt_process": process, "subpop_rt_deviation_process": process}
+                if subpop
+                else {"single_rt_process": process}
+            ),
+        )
+        builder.add_observation(
+            count_process(
+                "counts",
+                DeterministicVariable("rate", 0.1),
+                subpop=subpop,
+                aggregation="weekly" if weekly else "daily",
+                irregular=irregular,
+                reporting=[0.5, 0.5] if reporting else None,
+            )
+        )
+        return builder.build()
+
+    return make
+
+
+@pytest.fixture
+def modeldata_measurement_model(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+) -> MultiSignalModel:
+    """Add a compatible measurement process to a two-population builder model.
+
+    Returns
+    -------
+    MultiSignalModel
+        Model containing count and measurement processes.
+    """
+    model = modeldata_model_factory(subpop=True)
+    model.observations["measure"] = ConcreteMeasurementObservation(
+        "measure",
+        DeterministicPMF("temporal", jnp.array([1.0])),
+        HierarchicalNormalNoise(
+            sensor_mode_rv=VectorizedVariable(
+                "modes", DistributionalVariable("mode", dist.Normal(0, 1))
+            ),
+            sensor_sd_rv=VectorizedVariable(
+                "sds", DistributionalVariable("sd", dist.LogNormal(0, 1))
+            ),
+        ),
+        log10_scale=log10(500.0),
+    )
+    return model

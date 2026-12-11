@@ -180,10 +180,10 @@ Second, it accounts for reporting completeness as of the reporting reference dat
 For each visit date, it multiplies the expected count by the proportion expected to have been reported:
 
 $$
-  \lambda(t) = F(t - k_t)\,\mu(t),
+  \lambda(t) = F(k_t - t)\,\mu(t),
 $$
 
-where $k_t$ is the reporting reference date and $t - k_t$ is the difference in days.
+where $k_t$ is the reporting reference date and $k_t - t$ is the elapsed time in days since visit date $t$.
 Therefore $\mu(t)$ is the expected total number of visits *occurring* on date $t$ while $\lambda(t)$ is the expected number of those visits *reported* by the reference date.
 
 We construct a `PopulationCounts` observation process with the reporting-delay PMF supplied through `right_truncation_rv`.
