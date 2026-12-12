@@ -19,7 +19,11 @@ from pyrenew.latent.base import (
     _compute_renewal,
     _validate_feedback_options,
 )
-from pyrenew.latent.temporal_processes import TemporalProcess
+from pyrenew.latent.temporal_processes import (
+    TemporalProcess,
+    _period_outputs,
+    _TemporalOutput,
+)
 from pyrenew.math import r_approx_from_R
 from pyrenew.metaclass import RandomVariable
 from pyrenew.time import validate_dow
@@ -134,6 +138,29 @@ class PopulationInfections(BaseLatentInfectionProcess):
         )
         self.infection_feedback_strength_rv = infection_feedback_strength_rv
         self.infection_feedback_pmf_rv = infection_feedback_pmf_rv
+
+    def _time_outputs(self, *, first_day_dow: int) -> tuple[_TemporalOutput, ...]:
+        """Describe the dated outputs produced by this infection model.
+
+        Returns
+        -------
+        tuple[_TemporalOutput, ...]
+            Infection history, initialization, and daily and period Rt outputs.
+        """
+        return (
+            *super()._time_outputs(first_day_dow=first_day_dow),
+            _TemporalOutput(f"{self.name}::I0_init", "initialization", None),
+            *(
+                _TemporalOutput(f"{self.name}::{site}", "post_init", "single_process")
+                for site in ("log_rt_single", "rt_single", "rt_single_adjusted")
+            ),
+            *_period_outputs(
+                self.single_rt_process,
+                name_prefix="log_rt_single",
+                population_dimension="single_process",
+                first_day_dow=first_day_dow,
+            ),
+        )
 
     def default_subpop_fractions(self) -> ArrayLike:
         """

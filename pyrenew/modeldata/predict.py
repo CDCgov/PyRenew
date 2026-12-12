@@ -11,6 +11,7 @@ import numpy as np
 import polars as pl
 from jax.typing import ArrayLike
 
+from pyrenew.modeldata.coordinates import _latent_coordinates, _SiteCoordinates
 from pyrenew.modeldata.prepare import (
     ModelData,
     _calendar_rows,
@@ -24,6 +25,7 @@ from pyrenew.modeldata.prepare import (
 )
 from pyrenew.modeldata.types import DateInput, SubpopulationData, _date
 from pyrenew.observation.count_observations import CountObservation
+from pyrenew.time import _history_start
 
 OUTPUT_SCHEMA = {
     "observation": pl.String,
@@ -59,6 +61,8 @@ class PredictionData:
     using the same ``expected`` and ``posterior_predictive`` labels as ``to_frame()``.
     ``training_start`` and ``training_end`` retain the fitting bounds (see
     ``prepare_model_data()``); ``end_date`` is the prediction endpoint.
+    Fitted temporal coordinates retain their original dates; prediction
+    coordinates extend through ``end_date`` using the prepared configuration.
     """
 
     model_kwargs: dict[str, object]
@@ -73,6 +77,8 @@ class PredictionData:
     _shapes: dict[str, tuple[int, ...]] = field(repr=False)
     _selections: tuple[_Selection, ...] = field(repr=False)
     _rows: pl.DataFrame = field(repr=False)
+    _fitted_site_coordinates: dict[str, _SiteCoordinates] = field(repr=False)
+    _prediction_site_coordinates: dict[str, _SiteCoordinates] = field(repr=False)
 
     def to_frame(self, samples: Mapping[str, ArrayLike]) -> pl.DataFrame:
         """Label predictive draws using the dates and selections in this request.
@@ -154,7 +160,7 @@ def _prepare_prediction(data: ModelData, end_date: DateInput) -> PredictionData:
         raise type(error)(f"end_date: {error}") from error
     if end < data.training_end:
         raise ValueError("end_date must be on or after training_end")
-    axis_start = data.training_start - timedelta(days=data._n_init)
+    axis_start = _history_start(data.training_start, data._n_init)
     daily = _daily_dates(axis_start, end)
     kwargs: dict[str, object] = {
         "n_days_post_init": (end - data.training_start).days + 1,
@@ -260,4 +266,11 @@ def _prepare_prediction(data: ModelData, end_date: DateInput) -> PredictionData:
         shapes,
         tuple(selections),
         rows,
+        data._site_coordinates.copy(),
+        _latent_coordinates(
+            data._temporal_outputs,
+            daily_dates=daily,
+            n_init=data._n_init,
+            subpopulation_labels=(0,) if populations is None else populations.names,
+        ),
     )

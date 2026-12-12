@@ -66,6 +66,7 @@ used interchangeably in hierarchical infection models.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
 from typing import Literal, Protocol, runtime_checkable
 
 import jax
@@ -81,10 +82,26 @@ from pyrenew.metaclass import RandomVariable
 from pyrenew.process import ARProcess, DifferencedProcess
 from pyrenew.process.randomwalk import RandomWalk as ProcessRandomWalk
 from pyrenew.randomvariable import DistributionalVariable
-from pyrenew.time import validate_dow, weekly_to_daily
+from pyrenew.time import (
+    _temporal_period_calendar,
+    _weekly_leading_days,
+    validate_dow,
+    weekly_to_daily,
+)
 
 Parameterization = Literal["innovation", "state"]
 _VALID_PARAMETERIZATIONS: tuple[str, ...] = ("innovation", "state")
+
+
+@dataclass(frozen=True)
+class _TemporalOutput:
+    """Time range and population dimension of an existing latent output."""
+
+    site: str
+    time_range: Literal["history", "initialization", "post_init"]
+    population_dimension: Literal["single_process", "subpopulation"] | None
+    period_size: int | None = None
+    leading_days: int = 0
 
 
 @runtime_checkable
@@ -814,7 +831,7 @@ class StepwiseTemporalProcess(TemporalProcess):
             Number of coarse samples required to cover ``n_timepoints`` under
             model-index-aligned repetition.
         """
-        return (n_timepoints + self.step_size - 1) // self.step_size
+        return _temporal_period_calendar(n_timepoints, period_size=self.step_size)[1]
 
     def sample(
         self,
@@ -928,9 +945,10 @@ class WeeklyTemporalProcess(TemporalProcess):
             raise ValueError(
                 "first_day_dow is required at sample time for WeeklyTemporalProcess"
             )
-        validate_dow(first_day_dow, "first_day_dow")
-        trim = (first_day_dow - self.start_dow) % 7
-        return (n_timepoints + trim + 6) // 7
+        leading_days = _weekly_leading_days(first_day_dow, self.start_dow)
+        return _temporal_period_calendar(
+            n_timepoints, period_size=7, leading_days=leading_days
+        )[1]
 
     def sample(
         self,
@@ -988,3 +1006,58 @@ class WeeklyTemporalProcess(TemporalProcess):
             week_start_dow=self.start_dow,
             output_data_first_dow=first_day_dow,
         )[:n_timepoints]
+
+
+def _period_outputs(
+    process: TemporalProcess,
+    *,
+    name_prefix: str,
+    population_dimension: Literal["single_process", "subpopulation"],
+    first_day_dow: int | None,
+) -> tuple[_TemporalOutput, ...]:
+    """Describe existing weekly/coarse outputs of an Rt temporal process.
+
+    Returns
+    -------
+    tuple[_TemporalOutput, ...]
+        Period outputs with sizes and offsets expressed in daily units.
+    """
+    if isinstance(process, WeeklyTemporalProcess):
+        if first_day_dow is None:
+            raise ValueError(
+                "first_day_dow is required at sample time for WeeklyTemporalProcess"
+            )
+        period_size = 7
+        leading_days = _weekly_leading_days(first_day_dow, process.start_dow)
+        suffix = "weekly"
+    elif isinstance(process, StepwiseTemporalProcess):
+        period_size = process.step_size
+        leading_days = 0
+        suffix = "coarse"
+    else:
+        return ()
+
+    output = _TemporalOutput(
+        site=f"{name_prefix}_{suffix}",
+        time_range="post_init",
+        population_dimension=population_dimension,
+        period_size=period_size,
+        leading_days=leading_days,
+    )
+    inner_outputs = _period_outputs(
+        process.inner,
+        name_prefix=name_prefix,
+        population_dimension=population_dimension,
+        first_day_dow=None,
+    )
+    translated = []
+    for inner in inner_outputs:
+        assert inner.period_size is not None
+        translated.append(
+            replace(
+                inner,
+                period_size=period_size * inner.period_size,
+                leading_days=leading_days + period_size * inner.leading_days,
+            )
+        )
+    return (output, *translated)

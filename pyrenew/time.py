@@ -172,6 +172,54 @@ def convert_date(date: dt.datetime | dt.date | np.datetime64) -> dt.date:
     )
 
 
+def _history_start(
+    obs_start_date: dt.date | dt.datetime | np.datetime64,
+    n_init: int,
+) -> dt.date:
+    """Return the first date of the infection history, including initialization.
+
+    Returns
+    -------
+    datetime.date
+        Date ``n_init`` days before the first post-initialization day.
+    """
+    return convert_date(obs_start_date) - dt.timedelta(days=n_init)
+
+
+def _weekly_leading_days(first_day_dow: int, start_dow: int) -> int:
+    """Return the days in the first calendar week before the trajectory starts.
+
+    Returns
+    -------
+    int
+        Number of days to omit from the beginning of the first week.
+    """
+    validate_dow(first_day_dow, "first_day_dow")
+    validate_dow(start_dow, "start_dow")
+    return (first_day_dow - start_dow) % 7
+
+
+def _temporal_period_calendar(
+    n_timepoints: int,
+    *,
+    period_size: int,
+    leading_days: int = 0,
+) -> tuple[int, int]:
+    """Return the first period's start position and number of overlapping periods.
+
+    Returns
+    -------
+    tuple[int, int]
+        Start position and period count, including partial boundary periods.
+    """
+    if n_timepoints < 1 or period_size < 1:
+        raise ValueError("n_timepoints and period_size must be positive")
+    if not 0 <= leading_days < period_size:
+        raise ValueError("leading_days must be within the first period")
+    n_periods = (n_timepoints + leading_days + period_size - 1) // period_size
+    return -leading_days, n_periods
+
+
 def validate_mmwr_dates(dates: ArrayLike) -> None:
     """
     Validate that dates are Saturdays (MMWR week endings).
@@ -352,7 +400,7 @@ def weekly_to_daily(
         output_data_first_dow = week_start_dow
     validate_dow(output_data_first_dow, "output_data_first_dow")
 
-    offset = (output_data_first_dow - week_start_dow) % 7
+    offset = _weekly_leading_days(output_data_first_dow, week_start_dow)
     return jnp.repeat(
         weekly_values,
         repeats=7,

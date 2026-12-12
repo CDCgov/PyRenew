@@ -20,7 +20,11 @@ from pyrenew.latent.base import (
     _compute_renewal,
     _validate_feedback_options,
 )
-from pyrenew.latent.temporal_processes import TemporalProcess
+from pyrenew.latent.temporal_processes import (
+    TemporalProcess,
+    _period_outputs,
+    _TemporalOutput,
+)
 from pyrenew.math import r_approx_from_R
 from pyrenew.metaclass import RandomVariable
 from pyrenew.time import validate_dow
@@ -34,6 +38,10 @@ class BaseSubpopulationInfections(BaseLatentInfectionProcess):
     $\mathcal{R}(t)$ of each subpopulation is the log of the baseline plus
     a deviation, and the deviations sum to zero on each day, so the
     baseline is the geometric mean of the subpopulation values.
+
+    Recorded weekly/coarse deviations contain raw process values. The daily
+    ``subpop_deviations`` output subtracts their unweighted mean across
+    subpopulations at each date.
 
     The starting log $\mathcal{R}(t)$ and the initial infections are each
     either one value for all subpopulations or one value per subpopulation.
@@ -126,6 +134,43 @@ class BaseSubpopulationInfections(BaseLatentInfectionProcess):
         if subpop_rt_deviation_process is None:
             raise ValueError("subpop_rt_deviation_process is required")
         self.subpop_rt_deviation_process = subpop_rt_deviation_process
+
+    def _time_outputs(self, *, first_day_dow: int) -> tuple[_TemporalOutput, ...]:
+        """Describe the dated outputs produced by this infection model.
+
+        Returns
+        -------
+        tuple[_TemporalOutput, ...]
+            Infection history, initialization, and daily and period Rt outputs.
+            Period deviations are raw; daily deviations have their unweighted
+            mean across subpopulations subtracted at each date.
+        """
+        return (
+            *super()._time_outputs(first_day_dow=first_day_dow),
+            _TemporalOutput(
+                f"{self.name}::I0_init_all_subpops", "initialization", "subpopulation"
+            ),
+            *(
+                _TemporalOutput(f"{self.name}::{site}", "post_init", "single_process")
+                for site in ("log_rt_baseline", "rt_baseline")
+            ),
+            *(
+                _TemporalOutput(f"{self.name}::{site}", "post_init", "subpopulation")
+                for site in ("rt_subpop", "rt_subpop_adjusted", "subpop_deviations")
+            ),
+            *_period_outputs(
+                self.baseline_rt_process,
+                name_prefix="log_rt_baseline",
+                population_dimension="single_process",
+                first_day_dow=first_day_dow,
+            ),
+            *_period_outputs(
+                self.subpop_rt_deviation_process,
+                name_prefix="subpop_deviations",
+                population_dimension="subpopulation",
+                first_day_dow=first_day_dow,
+            ),
+        )
 
     def _validate_and_prepare_I0(
         self,

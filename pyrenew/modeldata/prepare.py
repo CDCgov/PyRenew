@@ -15,7 +15,9 @@ from jax.typing import ArrayLike
 from pyrenew.convolve import compute_prop_already_reported
 from pyrenew.deterministic import DeterministicPMF, DeterministicVariable
 from pyrenew.latent import PopulationInfections
+from pyrenew.latent.temporal_processes import _TemporalOutput
 from pyrenew.model import MultiSignalModel
+from pyrenew.modeldata.coordinates import _latent_coordinates, _SiteCoordinates
 from pyrenew.modeldata.types import (
     CountArguments,
     DateInput,
@@ -26,6 +28,7 @@ from pyrenew.modeldata.types import (
 )
 from pyrenew.observation.count_observations import CountObservation
 from pyrenew.observation.measurement_observations import MeasurementObservation
+from pyrenew.time import _history_start
 
 if TYPE_CHECKING:
     from pyrenew.modeldata.predict import PredictionData
@@ -449,6 +452,8 @@ class ModelData:
     reporting is unavailable and they are excluded from fitting.
     Changes to public dictionaries or tables do not alter the stored preparation
     records.
+    Temporal output coordinates retain their fitting dates. Prepare data again
+    after changing the model's temporal configuration.
     """
 
     model_kwargs: dict[str, object]
@@ -461,6 +466,8 @@ class ModelData:
     _processes: tuple[_Process, ...] = field(repr=False)
     _n_init: int = field(repr=False)
     _populations: SubpopulationData | None = field(repr=False)
+    _temporal_outputs: tuple[_TemporalOutput, ...] = field(repr=False)
+    _site_coordinates: dict[str, _SiteCoordinates] = field(repr=False)
 
     def for_prediction(self, *, end_date: DateInput) -> PredictionData:
         """Prepare fitted-period predictions and forecasts through an inclusive date.
@@ -585,7 +592,7 @@ def prepare_model_data(
     start = min(row.start for row in all_rows)
     end = max(row.end for row in all_rows)
     n_init = model.latent.n_initialization_points
-    axis_start = start - timedelta(days=n_init)
+    axis_start = _history_start(start, n_init)
     daily = _daily_dates(axis_start, end)
     n_populations = 1 if subpopulations is None else len(subpopulations.names)
     kwargs: dict[str, object] = {
@@ -663,6 +670,13 @@ def prepare_model_data(
                 for row in record.rows
             )
     model.validate_data(**kwargs)
+    temporal_outputs = model.latent._time_outputs(first_day_dow=start.weekday())
+    site_coordinates = _latent_coordinates(
+        temporal_outputs,
+        daily_dates=daily,
+        n_init=n_init,
+        subpopulation_labels=(0,) if subpopulations is None else subpopulations.names,
+    )
     return ModelData(
         kwargs,
         start,
@@ -674,4 +688,6 @@ def prepare_model_data(
         tuple(records),
         n_init,
         subpopulations,
+        temporal_outputs,
+        site_coordinates,
     )

@@ -26,4 +26,44 @@ Reporting adjustment is disabled for these predictions of complete counts.
 
 `return_sites` retains the observation processes' NumPyro names, such as `hospital_predicted` and `hospital_obs`.
 
+## Temporal output dates
+
+Preparation also retains calendar coordinates for existing outputs of `PopulationInfections`, `SubpopulationInfections`, and `MobilitySubpopulationInfections`.
+The coordinate records are private preparation data for labeled result conversion; they do not change sampling or the current observation table outputs.
+
+  | Dimension             | Dates                                                               | Quantities                                                  |
+  | --------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------- |
+  | `date`                | From `training_start - timedelta(days=n_init)` through the endpoint | Infection histories and mobility susceptibility             |
+  | `initialization_date` | The `n_init` days before `training_start`                           | Initialization infections                                   |
+  | `post_init_date`      | From `training_start` through the endpoint                          | Daily log Rt, Rt, adjusted Rt, and subpopulation deviations |
+  | `<site>_period_end`   | Nominal ends of periods overlapping the post-initialization dates   | Weekly and stepwise Rt process outputs                      |
+
+Each period output also has a `<site>_period_start` coordinate.
+Weekly periods follow the process's configured `start_dow`; stepwise periods start at the first post-initialization date.
+Both include partial boundary periods, so their nominal starts and ends can lie outside the requested dates.
+Weekly count observations continue to use only complete reporting weeks.
+
+For example, a Sunday-start weekly Rt process beginning Thursday, January 8, 2026, has its first period labeled January 4–10.
+If its inner process changes every two weeks, the first coarse period is January 4–17.
+These labels describe the same values used to produce the daily trajectory.
+
+Weekly/coarse subpopulation deviation outputs contain the raw process values.
+The daily scoped `subpop_deviations` output is centered at each date using:
+
+```python
+deviations = deviations_raw - deviations_raw.mean(axis=1, keepdims=True)
+```
+
+This is the unweighted mean across subpopulations.
+Infection counts recorded by `MultiSignalModel` are distinct from the latent class's per-capita infection outputs, even though they use the same history dates.
+
+The trailing `single_process` dimension retains its one-element coordinate `(0,)`.
+The `subpopulation` dimension follows the supplied population order; an unnamed single population uses `(0,)`, and a named one retains its name.
+Internal states, innovations, reparameterized sites, and custom outputs are not assigned dates by these definitions.
+
+Fitted records retain the dates of the original fitting window, including nominal period boundaries.
+Each prediction request retains the fitted records and creates coordinates for its own endpoint, with matching dates on the overlap.
+Full-history and post-initialization daily coordinates extend through `end_date`; period coordinates retain the nominal boundaries of overlapping periods.
+Preparing data records the temporal configuration once; prepare data again after changing the model configuration.
+
 ::: pyrenew.modeldata

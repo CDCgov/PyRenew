@@ -19,7 +19,7 @@ from pyrenew.ascertainment.context import ascertainment_context
 from pyrenew.latent.base import BaseLatentInfectionProcess
 from pyrenew.metaclass import Model
 from pyrenew.observation.base import BaseObservationProcess
-from pyrenew.time import convert_date
+from pyrenew.time import _history_start, convert_date
 
 
 class MultiSignalModel(Model):
@@ -208,7 +208,7 @@ class MultiSignalModel(Model):
         if obs_start_date is None:
             return None
         n_init = self.latent.n_initialization_points
-        return (convert_date(obs_start_date).weekday() - n_init) % 7
+        return _history_start(obs_start_date, n_init).weekday()
 
     def _check_obs_start_date(
         self,
