@@ -344,3 +344,42 @@ def test_period_output_scope() -> None:
             population_dimension="single_process",
             first_day_dow=3,
         )
+
+
+def test_ascertainment_history_coordinates() -> None:
+    """Weekly ascertainment starts at history start, unlike the Rt calendar."""
+    from pyrenew.ascertainment import IndependentAscertainment
+    from pyrenew.modeldata.coordinates import _latent_coordinates
+
+    ascertainment = IndependentAscertainment(
+        "asc",
+        {
+            "counts": DeterministicVariable("rate", 0.1),
+            "fixed": DeterministicVariable("fixed_rate", 0.2),
+        },
+        temporal_processes={"counts": _process("nested", "innovation", "asc")},
+    )
+    for end in (16, 25):
+        daily = tuple(date(2026, 1, day) for day in range(5, end + 1))
+        coordinates = _latent_coordinates(
+            ascertainment._time_outputs(first_day_dow=daily[0].weekday()),
+            daily_dates=daily,
+            n_init=3,
+            subpopulation_labels=(0,),
+        )
+        with numpyro.handlers.seed(rng_seed=7), numpyro.handlers.trace() as trace:
+            ascertainment.sample(len(daily), first_day_dow=daily[0].weekday())
+        assert coordinates["asc_fixed"].event_shape == ()
+        assert coordinates["asc_counts"].coordinates == (daily,)
+        for site in ("asc_counts_weekly", "asc_counts_coarse"):
+            record = coordinates[site]
+            assert record.auxiliary_coordinates[0][2][0] == date(2026, 1, 4)
+            assert record.event_shape == trace[site]["value"].shape
+            deviations = _expand_by_dates(
+                np.asarray(trace[site]["value"]), record, daily
+            )[:, 0]
+            from scipy.special import expit, logit
+
+            np.testing.assert_allclose(
+                expit(logit(0.1) + deviations), trace["asc_counts"]["value"]
+            )

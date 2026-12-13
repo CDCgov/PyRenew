@@ -55,7 +55,9 @@ def test_count_requests(
     )
     request = data.for_output(end_date="2026-01-24")
     assert request.model_kwargs["counts"]["obs"] is None
-    assert request.return_sites == ("counts_predicted", "counts_obs")
+    assert {"counts_predicted", "counts_obs", "latent_infections"} <= set(
+        request.return_sites
+    )
     ends = request.output_rows.filter(pl.col("quantity") == "posterior_predictive")[
         "period_end"
     ].to_list()
@@ -78,7 +80,10 @@ def test_count_requests(
         assert fitted_request.model_kwargs["n_days_post_init"] == 7
         assert fitted_request.model_kwargs["counts"]["obs"] is None
         assert fitted_request._fitted_site_coordinates == data._site_coordinates
-        assert fitted_request._prediction_site_coordinates == data._site_coordinates
+        assert (
+            fitted_request._prediction_site_coordinates["latent_infections"]
+            == data._site_coordinates["latent_infections"]
+        )
     with pytest.raises(ValueError):
         data.for_output(end_date="2026-01-09")
 
@@ -154,139 +159,7 @@ def test_request_snapshots_and_reporting(
     assert second.model_kwargs["obs_start_date"] == date(2026, 1, 4)
 
 
-@pytest.mark.parametrize(
-    "subpop,irregular,predicted_shape,observed_shape,expected",
-    [
-        (
-            False,
-            False,
-            (2, 6),
-            (2, 6),
-            [
-                [3.25, 103, 4.25, 104, 5.25, 105],
-                [9.25, 109, 10.25, 110, 11.25, 111],
-            ],
-        ),
-        (
-            False,
-            True,
-            (2, 6),
-            (2, 3),
-            [
-                [3.25, 100, 4.25, 101, 5.25, 102],
-                [9.25, 103, 10.25, 104, 11.25, 105],
-            ],
-        ),
-        (
-            True,
-            False,
-            (2, 6, 2),
-            (2, 6, 2),
-            [
-                [6.25, 106, 9.25, 109, 10.25, 110, 11.25, 111],
-                [18.25, 118, 21.25, 121, 22.25, 122, 23.25, 123],
-            ],
-        ),
-        (
-            True,
-            True,
-            (2, 6, 2),
-            (2, 4),
-            [
-                [6.25, 100, 9.25, 101, 10.25, 102, 11.25, 103],
-                [18.25, 104, 21.25, 105, 22.25, 106, 23.25, 107],
-            ],
-        ),
-    ],
-    ids=[
-        "population-dense",
-        "population-sparse",
-        "subpopulation-dense",
-        "subpopulation-sparse",
-    ],
-)
-def test_fabricated_count_samples(
-    modeldata_model_factory: Callable[..., MultiSignalModel],
-    subpop: bool,
-    irregular: bool,
-    predicted_shape: tuple[int, ...],
-    observed_shape: tuple[int, ...],
-    expected: list[list[float]],
-) -> None:
-    """Distinct values identify each selected position and preserve draw order."""
-    data = prepare_model_data(
-        modeldata_model_factory(subpop=subpop, irregular=irregular),
-        {
-            "counts": ObservationData(
-                ["2026-01-05", "2026-01-04"],
-                [None, 1],
-                subpopulations=["A", "B"] if subpop else None,
-            )
-        },
-        subpopulations=SubpopulationData([("B", 0.6), ("A", 0.4)]) if subpop else None,
-    )
-    request = data.for_output(end_date="2026-01-06")
-    predicted = np.arange(np.prod(predicted_shape)).reshape(predicted_shape) + 0.25
-    observed = np.arange(np.prod(observed_shape)).reshape(observed_shape) + 100
-    frame = request.to_frame(
-        {"counts_predicted": predicted, "counts_obs": observed, "extra": np.zeros(9)}
-    )
-    assert frame["value"].to_list() == np.asarray(expected).ravel().tolist()
-    assert frame["draw"].to_list() == [0] * len(expected[0]) + [1] * len(expected[1])
-    assert frame["quantity"].to_list() == ["expected", "posterior_predictive"] * (
-        frame.height // 2
-    )
-    assert request.output_rows["quantity"].to_list() == [
-        "expected",
-        "posterior_predictive",
-    ] * (request.output_rows.height // 2)
-
-
-def test_output_snapshot(
-    modeldata_model_factory: Callable[..., MultiSignalModel],
-) -> None:
-    """Editing the exposed target table does not change sample labeling."""
-    data = prepare_model_data(
-        modeldata_model_factory(), {"counts": ObservationData(["2026-01-04"], [1])}
-    )
-    request = data.for_output(end_date="2026-01-04")
-    samples = {"counts_predicted": np.ones((1, 4)), "counts_obs": np.ones((1, 4))}
-    expected = request.to_frame(samples)
-    request.output_rows = pl.DataFrame()
-    assert request.to_frame(samples).equals(expected)
-
-
-def test_output_errors_empty_and_zero_draws(
-    modeldata_model_factory: Callable[..., MultiSignalModel],
-) -> None:
-    """Validate sites and shapes even for empty results and ignore unselected NaNs."""
-    model = modeldata_model_factory()
-    data = prepare_model_data(
-        model,
-        {"counts": ObservationData(["2026-01-04"], [None])},
-    )
-    request = data.for_output(end_date="2026-01-04")
-    arrays = {
-        "counts_predicted": np.array([[np.nan, np.nan, np.nan, 1.5]]),
-        "counts_obs": np.array([[0.0, 0.0, 0.0, 2.0]]),
-    }
-    assert request.to_frame(arrays).height == 2
-    for updates in [
-        {"counts_obs": np.ones((2, 4))},
-        {"counts_obs": np.ones((1, 1, 4))},
-        {"counts_obs": np.array([[0.0, 0.0, 0.0, -1.0]])},
-        {"counts_obs": np.array([[0.0, 0.0, 0.0, 0.5]])},
-        {"counts_predicted": np.full((1, 4), np.inf)},
-    ]:
-        with pytest.raises(ValueError):
-            request.to_frame({**arrays, **updates})
-    with pytest.raises(ValueError, match="Missing"):
-        request.to_frame({})
-    empty = request.to_frame({key: value[:0] for key, value in arrays.items()})
-    assert empty.height == 0 and empty.schema["draw"] == pl.Int64
-
-
-def test_measurement_requests_and_samples(
+def test_measurement_requests(
     modeldata_measurement_model: MultiSignalModel,
 ) -> None:
     """Forecast established pairs and share one underlying signal across sensors."""
@@ -311,27 +184,6 @@ def test_measurement_requests_and_samples(
     assert args["obs"] is None and args["n_sensors"] == 2
     assert request.sensor_labels["measure"] == ("New", "Shared")
     model.validate_data(**request.model_kwargs)
-    arrays = {
-        "counts_predicted": np.zeros((2, 6, 2)),
-        "counts_obs": np.zeros((2, 6, 2)),
-        "measure_predicted": np.arange(24).reshape(2, 6, 2) - 30.0,
-        "measure_obs": np.arange(12).reshape(2, 6) - 20.0,
-    }
-    frame = request.to_frame(arrays)
-    values = frame.filter((pl.col("observation") == "measure") & (pl.col("draw") == 0))
-    assert values["value"].to_list() == [
-        -24.0,
-        -20.0,
-        -19.0,
-        -21.0,
-        -18.0,
-        -20.0,
-        -17.0,
-        -16.0,
-        -19.0,
-        -15.0,
-    ]
-    assert values.filter(pl.col("quantity") == "expected")["sensor"].null_count() == 4
     assert (
         request.output_rows.filter(
             (pl.col("observation") == "measure")
@@ -344,5 +196,3 @@ def test_measurement_requests_and_samples(
         "New",
         "Shared",
     )
-    with pytest.raises(ValueError, match="draw count"):
-        request.to_frame({**arrays, "measure_obs": arrays["measure_obs"][:1]})

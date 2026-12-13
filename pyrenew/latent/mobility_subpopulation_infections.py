@@ -191,7 +191,10 @@ class MobilitySubpopulationInfections(BaseSubpopulationInfections):
         return (
             *super()._time_outputs(first_day_dow=first_day_dow),
             _TemporalOutput(
-                f"{self.name}::susceptible_fraction", "history", "subpopulation"
+                f"{self.name}::susceptible_fraction",
+                "history",
+                "subpopulation",
+                description="Susceptible fraction within each subpopulation; dimensionless.",
             ),
         )
 

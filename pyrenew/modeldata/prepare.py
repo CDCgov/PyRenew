@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
@@ -11,13 +11,19 @@ import jax.numpy as jnp
 import numpy as np
 import polars as pl
 from jax.typing import ArrayLike
+from numpy.typing import NDArray
 
 from pyrenew.convolve import compute_prop_already_reported
 from pyrenew.deterministic import DeterministicPMF, DeterministicVariable
 from pyrenew.latent import PopulationInfections
 from pyrenew.latent.temporal_processes import _TemporalOutput
 from pyrenew.model import MultiSignalModel
-from pyrenew.modeldata.coordinates import _latent_coordinates, _SiteCoordinates
+from pyrenew.modeldata.coordinates import (
+    _latent_coordinates,
+    _observation_coordinates,
+    _row_grid_indices,
+    _SiteCoordinates,
+)
 from pyrenew.modeldata.types import (
     CountArguments,
     DateInput,
@@ -75,6 +81,7 @@ class _Process:
     offset: int
     n_populations: int
     reporting_offset: int | None
+    lookback_days: int
     sensor_labels: tuple[str, ...] = ()
     sensor_indices: dict[str | None, int] = field(default_factory=dict)
     unavailable_period_ends: frozenset[date] = frozenset()
@@ -217,6 +224,17 @@ def _used_in_likelihood(row: _Row, record: _Process) -> bool:
     )
 
 
+def _execution_rows(record: _Process, rows: tuple[_Row, ...]) -> tuple[_Row, ...]:
+    """Select the rows used by irregular count and measurement likelihoods.
+
+    Returns
+    -------
+    tuple[_Row, ...]
+        Retained rows in their prepared execution order.
+    """
+    return tuple(row for row in rows if _used_in_likelihood(row, record))
+
+
 def _calendar_rows(
     record: _Process, axis_start: date, n_periods: int
 ) -> Iterator[_Row]:
@@ -282,11 +300,7 @@ def _count_arguments(
         if not aggregate:
             args["subpop_indices"] = jnp.arange(record.n_populations)
     else:
-        selected = (
-            rows
-            if prediction
-            else tuple(row for row in rows if _used_in_likelihood(row, record))
-        )
+        selected = rows if prediction else _execution_rows(record, rows)
         args["obs"] = (
             None
             if prediction
@@ -320,9 +334,7 @@ def _measurement_arguments(
     MeasurementArguments
         Measurement values and indices with a fixed sensor count.
     """
-    selected = (
-        rows if prediction else tuple(row for row in rows if row.value is not None)
-    )
+    selected = rows if prediction else _execution_rows(record, rows)
     return {
         "obs": None
         if prediction
@@ -468,6 +480,8 @@ class ModelData:
     _populations: SubpopulationData | None = field(repr=False)
     _temporal_outputs: tuple[_TemporalOutput, ...] = field(repr=False)
     _site_coordinates: dict[str, _SiteCoordinates] = field(repr=False)
+    _observed_site_coordinates: dict[str, _SiteCoordinates] = field(repr=False)
+    _observed_values: dict[str, NDArray] = field(repr=False)
 
     def for_output(self, *, end_date: DateInput | None = None) -> ModelOutputData:
         """Prepare output dates, labels, and arguments for predictive sampling.
@@ -650,6 +664,7 @@ def prepare_model_data(
             offset,
             n_populations,
             reporting_offset,
+            process.lookback_days(),
             sensor_labels,
             {label: i for i, label in enumerate(sensor_labels)},
             unavailable_period_ends,
@@ -675,12 +690,53 @@ def prepare_model_data(
             )
     model.validate_data(**kwargs)
     temporal_outputs = model.latent._time_outputs(first_day_dow=start.weekday())
+    for ascertainment in model.ascertainment_models.values():
+        temporal_outputs += ascertainment._time_outputs(
+            first_day_dow=axis_start.weekday()
+        )
     site_coordinates = _latent_coordinates(
         temporal_outputs,
         daily_dates=daily,
         n_init=n_init,
         subpopulation_labels=(0,) if subpopulations is None else subpopulations.names,
     )
+    labels = (0,) if subpopulations is None else subpopulations.names
+    observed_coordinates: dict[str, _SiteCoordinates] = {}
+    observed_values: dict[str, NDArray] = {}
+    for record in records:
+        site_coordinates.update(
+            _observation_coordinates(
+                record,
+                daily_dates=daily,
+                rows=_execution_rows(record, record.rows),
+                subpopulation_labels=labels,
+            )
+        )
+        all_coordinates = _observation_coordinates(
+            record,
+            daily_dates=daily,
+            rows=record.rows,
+            subpopulation_labels=labels,
+        )
+        site = record.process._sample_site_name("obs")
+        coords = all_coordinates[site]
+        attrs = dict(coords.attributes)
+        attrs.update(
+            quantity="observed",
+            description="Supplied observations, including missing and reporting-excluded values.",
+        )
+        observed_coordinates[site] = replace(coords, attributes=tuple(attrs.items()))
+        values = np.full(coords.event_shape, np.nan)
+        indices = (
+            _row_grid_indices(record.rows, coords)
+            if isinstance(record.process, CountObservation)
+            and record.process.reporting_schedule == "regular"
+            else tuple(range(len(record.rows)))
+        )
+        for index, row in zip(indices, record.rows):
+            values.flat[index] = np.nan if row.value is None else row.value
+        values.setflags(write=False)
+        observed_values[site] = values
     return ModelData(
         model_kwargs=kwargs,
         training_start=start,
@@ -694,4 +750,6 @@ def prepare_model_data(
         _populations=subpopulations,
         _temporal_outputs=temporal_outputs,
         _site_coordinates=site_coordinates,
+        _observed_site_coordinates=observed_coordinates,
+        _observed_values=observed_values,
     )

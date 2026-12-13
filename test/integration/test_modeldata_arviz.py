@@ -1,0 +1,114 @@
+"""Fit and forecast with separate calendars, retained draws, and ArviZ diagnostics."""
+
+from collections.abc import Callable
+
+import arviz_plots as azp
+import arviz_stats as azs
+import jax
+import matplotlib.pyplot as plt
+import numpy as np
+import pytest
+
+from pyrenew.ascertainment import IndependentAscertainment
+from pyrenew.deterministic import DeterministicVariable
+from pyrenew.latent import RandomWalk, WeeklyTemporalProcess
+from pyrenew.model import MultiSignalModel
+from pyrenew.modeldata import ObservationData, prepare_model_data
+
+
+@pytest.mark.integration
+def test_multichain_thinned_conversion(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Conversion uses the retained draws and dates without predictive sampling."""
+    model = modeldata_model_factory()
+    ascertainment = IndependentAscertainment(
+        "asc",
+        {"counts": DeterministicVariable("rate", 0.1)},
+        temporal_processes={
+            "counts": WeeklyTemporalProcess(
+                RandomWalk(DeterministicVariable("asc_sd", 0.02)), start_dow=6
+            )
+        },
+    )
+    model.ascertainment_models["asc"] = ascertainment
+    model.observations["counts"].ascertainment_rate_rv = ascertainment.for_signal(
+        "counts"
+    )
+    data = prepare_model_data(
+        model, {"counts": ObservationData(["2026-01-08", "2026-01-16"], [1, 2])}
+    )
+    model.run(
+        num_warmup=20,
+        num_samples=12,
+        rng_key=jax.random.key(19),
+        mcmc_args={
+            "num_chains": 2,
+            "thinning": 2,
+            "chain_method": "sequential",
+            "progress_bar": False,
+        },
+        population_size=1000,
+        **data.model_kwargs,
+    )
+    output = data.for_output(end_date="2026-01-25")
+    samples = model.posterior_predictive(
+        rng_key=jax.random.key(20),
+        numpyro_predictive_args={"return_sites": output.return_sites},
+        population_size=1000,
+        **output.model_kwargs,
+    )
+    executions = []
+    original_model = model.mcmc.sampler.model
+
+    def counted_model(*args: object, **kwargs: object) -> object:
+        """Count ArviZ's observation-recovery executions without changing the model.
+
+        Returns
+        -------
+        object
+            Original model's return value.
+        """
+        executions.append(1)
+        return original_model(*args, **kwargs)
+
+    monkeypatch.setattr(model.mcmc.sampler, "_model", counted_model)
+    result = output.to_datatree(posterior=model.mcmc, predictions=samples)
+    assert len(executions) == 1
+    assert result["posterior"].sizes["chain"] == 2
+    assert result["posterior"].sizes["draw"] == 6
+    assert result["sample_stats"]["diverging"].shape == (2, 6)
+    np.testing.assert_array_equal(
+        result["sample_stats"]["diverging"],
+        model.mcmc.get_extra_fields(group_by_chain=True)["diverging"],
+    )
+    for site in ("latent_infections", "asc_counts"):
+        np.testing.assert_allclose(
+            result["predictions"][site], samples[site].reshape(2, 6, 21)[:, :, 3:]
+        )
+        assert result["posterior"][site].sizes["date"] == 9
+        assert result["predictions"][site].sizes["date"] == 18
+    assert result["predictions"]["asc_counts_weekly"].coords[
+        "asc_counts_weekly_period_start"
+    ].values[0] == np.datetime64("2026-01-04")
+    observed = result["observed_data"]["counts_obs"]
+    assert observed.values.tolist()[0] == 1
+    assert np.isnan(observed.values[1:-1]).all()
+    assert observed.values.tolist()[-1] == 2
+    assert result["predictions"]["latent_infections"].quantile(
+        [0.05, 0.5, 0.95], dim=("chain", "draw")
+    ).sizes == {"quantile": 3, "date": 18}
+    parameter = next(
+        site
+        for site in model.mcmc.get_samples()
+        if "innovation" in site or "decentered" in site
+    )
+    summary = azs.summary(result, var_names=[parameter], round_to="none")
+    assert not summary.empty
+    azp.plot_trace(result, var_names=[parameter], backend="matplotlib")
+    plt.close("all")
+    fitted_only = output.to_datatree(posterior=model.mcmc)
+    assert "predictions" not in fitted_only.children
+    assert "prediction_end" not in fitted_only.attrs
+    assert len(executions) == 2

@@ -1,4 +1,4 @@
-"""Prepare model output dates and labels and convert predictive samples into tables."""
+"""Prepare model output dates, labels, and predictive arguments."""
 
 from __future__ import annotations
 
@@ -7,11 +7,17 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 import jax.numpy as jnp
-import numpy as np
 import polars as pl
 from jax.typing import ArrayLike
+from numpy.typing import NDArray
+from numpyro.infer import MCMC
+from xarray import DataTree
 
-from pyrenew.modeldata.coordinates import _latent_coordinates, _SiteCoordinates
+from pyrenew.modeldata.coordinates import (
+    _latent_coordinates,
+    _observation_coordinates,
+    _SiteCoordinates,
+)
 from pyrenew.modeldata.prepare import (
     ModelData,
     _calendar_rows,
@@ -36,16 +42,6 @@ OUTPUT_SCHEMA = {
     "period_start": pl.Date,
     "period_end": pl.Date,
 }
-FRAME_SCHEMA = {"draw": pl.Int64, **OUTPUT_SCHEMA, "value": pl.Float64}
-
-
-@dataclass(frozen=True)
-class _Selection:
-    """Identifies the value to extract from each predictive sample for one output row."""
-
-    site: str
-    indices: tuple[int, ...]
-    sampled_count: bool
 
 
 @dataclass
@@ -66,76 +62,57 @@ class ModelOutputData:
     subpopulations: SubpopulationData | None
     sensor_labels: dict[str, tuple[str, ...]]
     output_rows: pl.DataFrame
-    _shapes: dict[str, tuple[int, ...]] = field(repr=False)
-    _selections: tuple[_Selection, ...] = field(repr=False)
-    _rows: pl.DataFrame = field(repr=False)
     _fitted_site_coordinates: dict[str, _SiteCoordinates] = field(repr=False)
     _prediction_site_coordinates: dict[str, _SiteCoordinates] = field(repr=False)
+    _observed_site_coordinates: dict[str, _SiteCoordinates] = field(repr=False)
+    _observed_values: dict[str, NDArray] = field(repr=False)
 
-    def to_frame(self, samples: Mapping[str, ArrayLike]) -> pl.DataFrame:
-        """Label predictive draws using the dates and selections in this request.
+    def to_datatree(
+        self,
+        *,
+        posterior: MCMC,
+        predictions: Mapping[str, ArrayLike] | None = None,
+        include_initialization: bool = False,
+    ) -> DataTree:
+        """Label fitted samples and supplied predictions with dates and populations.
 
         Parameters
         ----------
-        samples
-            Posterior predictive site arrays with one leading draw dimension and
-            the exact event shapes for this request. Required sites must share a draw count.
-            Extra sites are ignored. Selected values must be finite; sampled
-            counts must be nonnegative integers. Negative measurements are valid.
+        posterior
+            Fitted NumPyro MCMC object using this preparation's model and fitting data.
+        predictions
+            Optional predictive arrays with one leading axis containing flattened
+            chains and retained draws, in the order returned by
+            ``model.posterior_predictive()``. Subsets and additional sites are allowed.
+        include_initialization
+            Retain available initialization values on ``history_date`` and
+            ``initialization_date``. By default, dated trajectories begin at the
+            training start and initialization-only trajectories are omitted.
+            Underlying sampled parameters remain available for diagnostics.
 
         Returns
         -------
-        polars.DataFrame
-            ``draw``, ``observation``, ``population``, ``subpopulation``, ``sensor``,
-            ``quantity``, ``period_start``, ``period_end``, and ``value`` columns.
-            Rows follow draw, process, date, population, quantity, and sensor order.
-            Empty results retain the same schema. ``quantity="expected"`` labels
-            conditional count means or underlying measurement signals before noise
-            and sensor offsets. ``quantity="posterior_predictive"`` labels generated
-            observations, including for dates within the fitted period.
+        xarray.DataTree
+            ``posterior``, ``sample_stats``, and original ``observed_data``, plus
+            ``predictions`` when supplied. Sampling axes remain ``chain`` and
+            ``draw``. Fitted results retain their endpoint; predictions use this
+            request's endpoint. Count validity and fitting participation are
+            separate auxiliary coordinates. This method does not fit or predict,
+            although ArviZ executes the fitted model to recover observed sites.
+
+        Raises
+        ------
+        ValueError
+            If sample counts, known event shapes, or shared coordinates disagree.
         """
-        arrays = {}
-        n_draws = None
-        for site, shape in self._shapes.items():
-            if site not in samples:
-                raise ValueError(f"Missing predictive site {site!r}")
-            array = np.asarray(samples[site])
-            if array.ndim != len(shape) + 1 or array.shape[1:] != shape:
-                raise ValueError(
-                    f"Site {site!r}: expected (draw, {shape}), got {array.shape}"
-                )
-            if n_draws is not None and array.shape[0] != n_draws:
-                raise ValueError(f"Site {site!r}: inconsistent draw count")
-            n_draws = array.shape[0]
-            arrays[site] = array
-        n_draws = 0 if n_draws is None else n_draws
-        values = np.empty((n_draws, len(self._selections)), dtype=float)
-        for i, selection in enumerate(self._selections):
-            selected = arrays[selection.site][(slice(None), *selection.indices)]
-            if not np.all(np.isfinite(selected)):
-                context = (
-                    f"Site {selection.site!r}, target {self._rows.row(i, named=True)}"
-                )
-                raise ValueError(f"{context}: selected values must be finite")
-            if selection.sampled_count and np.any(
-                (selected < 0) | (selected != np.floor(selected))
-            ):
-                context = (
-                    f"Site {selection.site!r}, target {self._rows.row(i, named=True)}"
-                )
-                raise ValueError(
-                    f"{context}: sampled counts must be nonnegative integers"
-                )
-            values[:, i] = selected
-        if not n_draws or not self._selections:
-            return pl.DataFrame(schema=FRAME_SCHEMA)
-        rows = self._rows[np.tile(np.arange(self._rows.height), n_draws)]
-        return rows.with_columns(
-            pl.Series(
-                "draw", np.repeat(np.arange(n_draws), self._rows.height), dtype=pl.Int64
-            ),
-            pl.Series("value", values.ravel(), dtype=pl.Float64),
-        ).select(list(FRAME_SCHEMA))
+        from pyrenew.modeldata.arviz import _to_datatree
+
+        return _to_datatree(
+            self,
+            posterior=posterior,
+            predictions=predictions,
+            include_initialization=include_initialization,
+        )
 
 
 def _prepare_output(data: ModelData, end_date: DateInput) -> ModelOutputData:
@@ -161,8 +138,13 @@ def _prepare_output(data: ModelData, end_date: DateInput) -> ModelOutputData:
     populations = data._populations
     if populations is not None:
         kwargs["subpop_fractions"] = jnp.asarray(populations.fractions)
-    shapes: dict[str, tuple[int, ...]] = {}
-    selections: list[_Selection] = []
+    prediction_coordinates = _latent_coordinates(
+        data._temporal_outputs,
+        daily_dates=daily,
+        n_init=data._n_init,
+        subpopulation_labels=(0,) if populations is None else populations.names,
+    )
+    return_sites: list[str] = []
     output: list[dict[str, object]] = []
     for record in data._processes:
         process = record.process
@@ -176,7 +158,6 @@ def _prepare_output(data: ModelData, end_date: DateInput) -> ModelOutputData:
                 for row in _calendar_rows(record, axis_start, n_periods)
                 if row.start >= data.training_start and row.end > data.training_end
             )
-            shape = (n_periods,) if aggregate else (n_periods, record.n_populations)
         else:
             combinations = {(row.population, row.sensor) for row in record.rows}
             for day in _daily_dates(data.training_end + timedelta(days=1), end):
@@ -184,7 +165,6 @@ def _prepare_output(data: ModelData, end_date: DateInput) -> ModelOutputData:
                     _Row(day, day, None, pop, sensor, None)
                     for pop, sensor in combinations
                 )
-            shape = (len(daily), record.n_populations)
         targets.sort(key=_row_order)
         kwargs[record.name] = (
             _count_arguments(
@@ -195,16 +175,20 @@ def _prepare_output(data: ModelData, end_date: DateInput) -> ModelOutputData:
                 record, axis_start, tuple(targets), prediction=True
             )
         )
-        expected_site = process._sample_site_name("predicted")
-        posterior_predictive_site = process._sample_site_name("obs")
-        regular = (
-            isinstance(process, CountObservation)
-            and process.reporting_schedule == "regular"
+        observation_coordinates = _observation_coordinates(
+            record,
+            daily_dates=daily,
+            rows=tuple(targets),
+            subpopulation_labels=(0,) if populations is None else populations.names,
         )
-        shapes[expected_site] = shape
-        shapes[posterior_predictive_site] = shape if regular else (len(targets),)
+        prediction_coordinates.update(observation_coordinates)
+        return_sites.extend(
+            site
+            for site, coordinates in observation_coordinates.items()
+            if dict(coordinates.attributes).get("quantity") is not None
+        )
         expected_keys = set()
-        for i, row in enumerate(targets):
+        for row in targets:
             labels = _inspection_row(row, record, populations, axis_start)
             time = (row.end - axis_start).days
             index = (
@@ -212,15 +196,13 @@ def _prepare_output(data: ModelData, end_date: DateInput) -> ModelOutputData:
                 if isinstance(process, CountObservation)
                 else time
             )
+            expected_index: tuple[int, ...]
             if aggregate:
                 expected_index = (index,)
             else:
                 assert row.population is not None
                 expected_index = (index, row.population)
-            for quantity, site in (
-                ("expected", expected_site),
-                ("posterior_predictive", posterior_predictive_site),
-            ):
+            for quantity in ("expected", "posterior_predictive"):
                 if quantity == "expected":
                     if expected_index in expected_keys:
                         continue
@@ -234,20 +216,26 @@ def _prepare_output(data: ModelData, end_date: DateInput) -> ModelOutputData:
                         "sensor": None if quantity == "expected" else row.sensor,
                     }
                 )
-                indices = (
-                    (i,)
-                    if quantity == "posterior_predictive" and not regular
-                    else expected_index
-                )
-                selections.append(
-                    _Selection(
-                        site, indices, is_count and quantity == "posterior_predictive"
-                    )
-                )
     rows = pl.DataFrame(output, schema=OUTPUT_SCHEMA)
+    fitted_only_sites = {
+        record.process._sample_site_name("prop_already_reported")
+        for record in data._processes
+    }
     return ModelOutputData(
         model_kwargs=kwargs,
-        return_sites=tuple(shapes),
+        return_sites=tuple(
+            dict.fromkeys(
+                (
+                    *return_sites,
+                    *(
+                        site
+                        for site, coordinates in prediction_coordinates.items()
+                        if "initialization_date" not in coordinates.dimensions
+                        and site not in fitted_only_sites
+                    ),
+                )
+            )
+        ),
         training_start=data.training_start,
         training_end=data.training_end,
         end_date=end,
@@ -255,14 +243,8 @@ def _prepare_output(data: ModelData, end_date: DateInput) -> ModelOutputData:
         subpopulations=populations,
         sensor_labels={r.name: r.sensor_labels for r in data._processes},
         output_rows=rows.clone(),
-        _shapes=shapes,
-        _selections=tuple(selections),
-        _rows=rows,
         _fitted_site_coordinates=data._site_coordinates.copy(),
-        _prediction_site_coordinates=_latent_coordinates(
-            data._temporal_outputs,
-            daily_dates=daily,
-            n_init=data._n_init,
-            subpopulation_labels=(0,) if populations is None else populations.names,
-        ),
+        _prediction_site_coordinates=prediction_coordinates,
+        _observed_site_coordinates=data._observed_site_coordinates.copy(),
+        _observed_values=data._observed_values.copy(),
     )

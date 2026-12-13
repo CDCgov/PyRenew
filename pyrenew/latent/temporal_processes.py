@@ -109,13 +109,16 @@ class _TemporalOutput:
         Number of days per period, or None for daily values.
     leading_days
         Number of days in the first period before the selected time range starts.
+    description
+        Quantity, units, and centering of the recorded values.
     """
 
     site: str
-    time_range: Literal["history", "initialization", "rt_dates"]
+    time_range: Literal["history", "initialization", "rt_dates"] | None
     population_dimension: Literal["single_process", "subpopulation"] | None
     period_size: int | None = None
     leading_days: int = 0
+    description: str = ""
 
 
 @runtime_checkable
@@ -1028,8 +1031,10 @@ def _period_outputs(
     name_prefix: str,
     population_dimension: Literal["single_process", "subpopulation"],
     first_day_dow: int | None,
+    time_range: Literal["history", "rt_dates"] = "rt_dates",
+    description: str = "Log reproduction number; dimensionless.",
 ) -> tuple[_TemporalOutput, ...]:
-    """Describe existing weekly/coarse outputs of an Rt temporal process.
+    """Describe existing weekly/coarse outputs of a temporal process.
 
     Parameters
     ----------
@@ -1046,10 +1051,15 @@ def _period_outputs(
         Weekday of the first post-initialization Rt date, with Monday as zero.
         Required for an outer ``WeeklyTemporalProcess``.
 
+    time_range
+        Daily range used by the owning process: history or post-initialization Rt.
+    description
+        Quantity and units of the period values, including any centering.
+
     Returns
     -------
     tuple[_TemporalOutput, ...]
-        Existing period outputs on the ``rt_dates`` range, with period sizes and
+        Existing period outputs on the selected range, with period sizes and
         leading-day offsets expressed in days. This function does not sample.
 
     Notes
@@ -1095,16 +1105,19 @@ def _period_outputs(
 
     output = _TemporalOutput(
         site=f"{name_prefix}_{suffix}",
-        time_range="rt_dates",
+        time_range=time_range,
         population_dimension=population_dimension,
         period_size=period_size,
         leading_days=leading_days,
+        description=description,
     )
     inner_outputs = _period_outputs(
         process.inner,
         name_prefix=name_prefix,
         population_dimension=population_dimension,
         first_day_dow=None,
+        time_range=time_range,
+        description=description,
     )
     translated = []
     for inner in inner_outputs:

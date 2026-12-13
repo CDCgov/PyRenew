@@ -148,14 +148,35 @@ class BaseSubpopulationInfections(BaseLatentInfectionProcess):
         return (
             *super()._time_outputs(first_day_dow=first_day_dow),
             _TemporalOutput(
-                f"{self.name}::I0_init_all_subpops", "initialization", "subpopulation"
+                f"{self.name}::I0_init_all_subpops",
+                "initialization",
+                "subpopulation",
+                description="Initialization infections per person per day within each subpopulation.",
             ),
             *(
-                _TemporalOutput(f"{self.name}::{site}", "rt_dates", "single_process")
+                _TemporalOutput(
+                    f"{self.name}::{site}",
+                    "rt_dates",
+                    "single_process",
+                    description=(
+                        "Baseline log reproduction number; dimensionless."
+                        if site.startswith("log_")
+                        else "Baseline reproduction number; dimensionless."
+                    ),
+                )
                 for site in ("log_rt_baseline", "rt_baseline")
             ),
             *(
-                _TemporalOutput(f"{self.name}::{site}", "rt_dates", "subpopulation")
+                _TemporalOutput(
+                    f"{self.name}::{site}",
+                    "rt_dates",
+                    "subpopulation",
+                    description=(
+                        "Log Rt deviation centered by the unweighted population mean; dimensionless."
+                        if site == "subpop_deviations"
+                        else "Subpopulation reproduction number; dimensionless."
+                    ),
+                )
                 for site in ("rt_subpop", "rt_subpop_adjusted", "subpop_deviations")
             ),
             *_period_outputs(
@@ -167,6 +188,7 @@ class BaseSubpopulationInfections(BaseLatentInfectionProcess):
             *_period_outputs(
                 self.subpop_rt_deviation_process,
                 name_prefix="subpop_deviations",
+                description="Raw subpopulation log Rt deviation before centering; dimensionless.",
                 population_dimension="subpopulation",
                 first_day_dow=first_day_dow,
             ),

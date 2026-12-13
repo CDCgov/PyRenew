@@ -31,7 +31,9 @@ numpyro.enable_x64()
 ```{python}
 #| label: imports-base
 
-import arviz as az
+import arviz_stats as azs
+import arviz_plots as azp
+import xarray as xr
 import jax
 import jax.numpy as jnp
 import jax.random as random
@@ -726,7 +728,7 @@ The essential prediction workflow is:
 1. Call `data.for_output(end_date=...)` to prepare inputs extending the model timeline through the requested date.
 2. Inspect the returned `prediction.output_rows` to identify the signals, quantities, and reporting periods to be predicted.
 3. Call `model.posterior_predictive()` with the prepared inputs to generate predictions from the fitted posterior.
-4. Call `prediction.to_frame()` to attach dates and labels to the draws, then select and plot the forecast periods.
+4. Call `prediction.to_datatree(posterior=model.mcmc, predictions=predictive_samples)` to attach dates and labels to the draws, then select and plot the forecast periods.
 
 #### Call `data.for_output()`
 
@@ -769,7 +771,7 @@ Daily forecasts begin March 31, the day after the shared training window ends---
 
 #### Generate posterior predictions
 
-We pass the prepared inputs to `model.posterior_predictive()` and request the observation outputs listed in `prediction.return_sites`, plus latent Rt for the plot below.
+We pass the prepared inputs to `model.posterior_predictive()` and request the observation and described latent outputs listed in `prediction.return_sites`.
 This uses the fitted posterior draws without refitting the model.
 Reporting adjustment is disabled for prediction, so the ED outputs represent fully reported counts.
 
@@ -786,32 +788,62 @@ predictive_samples = model.posterior_predictive(
 
 #### Label and plot the forecasts
 
-We use `prediction.to_frame()` to attach signal names, dates, population labels, and sensor labels to the draws.
-The resulting table has one value per draw and output row.
-Rows with `quantity="posterior_predictive"` contain the simulated observations.
-For dates within the fitted period, they describe observations the fitted model could generate on those dates.
-For future dates, they are forecasts.
+We use `prediction.to_datatree()` to attach dates, population labels, and sensor labels to fitted and predictive samples.
+The result keeps separate `posterior`, `sample_stats`, `observed_data`, and `predictions` groups.
+Variables with `quantity="posterior_predictive"` contain replicated observations across the fitted and forecast periods, generated using the fitted posterior.
+Their predictive intervals show uncertainty in those generated observations, including observation noise.
 
 We summarize posterior predictive observations from March 22 onward using medians and central 90% intervals, covering both fitted and forecast periods.
 
 ```{python}
 #| label: summarize-forecast-draws
 
-prediction_draws = prediction.to_frame(predictive_samples)
-forecast_draws = prediction_draws.filter(pl.col("period_end") >= as_of_date)
-prediction_summary = (
-    prediction_draws.filter(
-        (pl.col("period_end") >= date(2026, 3, 22))
-        & (pl.col("quantity") == "posterior_predictive")
-    )
-    .group_by("observation", "subpopulation", "sensor", "period_start", "period_end")
-    .agg(
-        pl.col("value").quantile(0.05).alias("lower"),
-        pl.col("value").median().alias("median"),
-        pl.col("value").quantile(0.95).alias("upper"),
-    )
-    .sort("observation", "period_end")
+results = prediction.to_datatree(
+    posterior=model.mcmc,
+    predictions=predictive_samples,
 )
+
+
+def summarize_signal(
+    values: xr.DataArray, dates: xr.DataArray, name: str
+) -> pd.DataFrame:
+    """Summarize one signal over chains and draws on its observation dates."""
+    valid = values.coords.get(f"{values.name}__valid")
+    if valid is not None:
+        values = values.where(valid)
+    intervals = values.quantile([0.05, 0.5, 0.95], dim=("chain", "draw"))
+    return pd.DataFrame(
+        {
+            "observation": name,
+            "period_end": dates.values,
+            "lower": intervals.sel(quantile=0.05).values,
+            "median": intervals.sel(quantile=0.5).values,
+            "upper": intervals.sel(quantile=0.95).values,
+        }
+    )
+
+
+# Summarize independently so weekly, daily, and row dimensions stay separate.
+forecast_group = results["predictions"]
+prediction_summary = pd.concat(
+    [
+        summarize_signal(
+            forecast_group["hospital_obs"],
+            forecast_group["hospital_period_end"],
+            "hospital",
+        ),
+        summarize_signal(forecast_group["ed_obs"], forecast_group["date"], "ed"),
+        summarize_signal(
+            forecast_group["wastewater_obs"],
+            forecast_group["wastewater_row_date"],
+            "wastewater",
+        ),
+    ],
+    ignore_index=True,
+)
+prediction_summary = prediction_summary.loc[
+    prediction_summary["period_end"] >= pd.Timestamp("2026-03-22")
+].sort_values(["observation", "period_end"])
 ```
 
 Hospital predictions represent complete weekly totals, displayed as one-day boxes on their Saturday reporting dates.
@@ -831,7 +863,7 @@ The fitted timeline ends March 30; the first hospital forecast covers March 29--
 #|   The hospital forecast for March 29–April 4 is shown on April 4.
 #|   Fitted wastewater summaries use supplied sample dates, leaving gaps between samples.
 
-prediction_plot_data = pd.DataFrame(prediction_summary.to_dicts())
+prediction_plot_data = prediction_summary.copy()
 observed_plot_data = pd.DataFrame(
     data.aligned_observations.filter(
         pl.col("used_in_likelihood") & (pl.col("period_end") >= date(2026, 3, 22))
@@ -944,3 +976,276 @@ signal_forecasts_plot = (
 
 signal_forecasts_plot
 ```
+
+## Latent timelines and posterior diagnostics
+
+Infections and Rt now carry their execution dates.
+Summarize them directly over `chain` and `draw`; no initialization offset is needed.
+The infections variable below contains daily counts, while Rt is dimensionless.
+
+```{python}
+#| label: fig-latent-timelines
+#| fig-cap: Daily infection counts and Rt, with median and central 90 percent intervals.
+
+infections = results["predictions"]["latent_infections"]
+rt = results["predictions"][f"{model.latent.name}::rt_subpop"].isel(
+    subpopulation=0, drop=True
+)
+latent_summary = pd.concat(
+    [
+        summarize_signal(infections, infections.date, "Daily infections"),
+        summarize_signal(rt, rt.date, "Rt"),
+    ],
+    ignore_index=True,
+)
+(
+    p9.ggplot(latent_summary, p9.aes(x="period_end", y="median"))
+    + p9.geom_ribbon(p9.aes(ymin="lower", ymax="upper"), alpha=0.2)
+    + p9.geom_line()
+    + p9.facet_wrap("~observation", ncol=1, scales="free_y")
+    + p9.labs(x="Date", y=None)
+    + theme_observation_dates
+)
+```
+
+Posterior parameters also remain available, including internal and reparameterized sites.
+ArviZ summaries and trace plots operate on the fitted `posterior` group with its separate chains and draws.
+
+```{python}
+#| label: posterior-diagnostics
+
+parameter = "eta_sd"
+azs.summary(results, var_names=[parameter])
+```
+
+```{python}
+#| label: fig-posterior-trace
+#| fig-cap: Posterior trace of the Rt innovation standard deviation.
+
+azp.plot_trace(results, var_names=[parameter], backend="matplotlib")
+```
+
+To inspect initialization, convert with `include_initialization=True`.
+Full infection histories then use `history_date`, initialization-only trajectories use `initialization_date`, and Rt continues to use `date`.
+This changes exported coverage without rerunning inference or generating predictions:
+
+```{python}
+#| label: inspect-initialization
+
+initialized = data.for_output().to_datatree(
+    posterior=model.mcmc,
+    include_initialization=True,
+)
+initialized["posterior"]["latent_infections"].sel(
+    history_date=slice(
+        None, np.datetime64(data.training_start) - np.timedelta64(1, "D")
+    )
+).mean(dim=("chain", "draw"))
+```
+
+## Weekly log R(t) and the fitted and forecast signals
+
+We now plot the full fitted and forecast timelines together, using the same `results` DataTree.
+The `predictions` group contains both the weekly latent log R(t) and the generated observations, with dates attached to each variable.
+The `observed_data` group contains the supplied observations, and the DataTree attributes record the fitting and prediction endpoints.
+
+For the top panel, we select `log_rt_baseline_weekly`, the weekly latent log R(t) before infection feedback.
+We use its values directly on the log scale and summarize over `chain` and `draw`, as in the previous section.
+The other panels show hospital admissions, ED visits, and wastewater measurements on their respective observation dates.
+
+```{python}
+#| label: summarize-full-timelines
+
+labels = [
+    "Weekly latent log R(t) (before infection feedback)",
+    "Hospital admissions (weekly totals)",
+    "ED visits (daily counts)",
+    "Wastewater (log concentration)",
+]
+prediction_group = results["predictions"]
+posterior = results["posterior"]
+observed = results["observed_data"]
+cutoff = pd.Timestamp(results.attrs["training_end"])
+endpoint = pd.Timestamp(results.attrs["prediction_end"])
+
+weekly_log_rt = prediction_group["log_rt_baseline_weekly"].isel(single_process=0)
+log_rt_summary = summarize_signal(
+    weekly_log_rt, weekly_log_rt.log_rt_baseline_weekly_period_end, labels[0]
+)
+
+curves = pd.concat(
+    [
+        summarize_signal(
+            prediction_group["hospital_obs"],
+            prediction_group["hospital_period_end"],
+            labels[1],
+        ),
+        summarize_signal(
+            prediction_group["ed_obs"], prediction_group["date"], labels[2]
+        ),
+        summarize_signal(
+            prediction_group["wastewater_obs"],
+            prediction_group["wastewater_row_date"],
+            labels[3],
+        ),
+    ],
+    ignore_index=True,
+)
+curves = pd.concat([log_rt_summary, curves], ignore_index=True).rename(
+    columns={"period_end": "date", "observation": "panel"}
+)
+```
+
+Posterior predictions generate replicated observations across the fitted and forecast periods using the fitted posterior.
+The signal ribbons show uncertainty in those generated observations, including observation noise; the log R(t) ribbon describes uncertainty in the latent process.
+All ribbons show central 90% intervals, and the curves show medians.
+
+We use blue for fitted dates and red for forecasts, with a red vertical line at the last observation date, March 30.
+Small points show the observations, with open points for incompletely reported ED counts.
+As above, the ED predictions represent fully reported counts.
+Hospital totals are plotted at their week-ending dates, including the first forecast week, March 29--April 4, which spans fitted and future days.
+Lines connect the dated summaries for display.
+
+```{python}
+#| label: fig-weekly-log-rt-signals
+#| echo: false
+#| fig-cap: >-
+#|   Weekly latent log R(t) before infection feedback, alongside fitted and forecast signals.
+#|   Blue curves and ribbons cover fitted dates; red curves and ribbons cover forecast dates.
+#|   The red vertical line marks March 30, the last observation date.
+#|   Points show observations, with open points marking incomplete ED reports.
+
+def split_at_cutoff(frame: pd.DataFrame, cutoff: pd.Timestamp) -> pd.DataFrame:
+    """Split curves at the cutoff, interpolating the connecting line and band."""
+    parts = []
+    for panel, values in frame.groupby("panel", sort=False):
+        values = values.set_index("date")[["lower", "median", "upper"]].sort_index()
+        if values.index.min() < cutoff < values.index.max():
+            dates = values.index.union(pd.DatetimeIndex([cutoff])).sort_values()
+            values = values.reindex(dates).interpolate(method="time")
+        values.index.name = "date"
+        values = values.reset_index().assign(panel=panel)
+        parts.extend(
+            [
+                values.loc[values["date"] <= cutoff].assign(period="Fitted"),
+                values.loc[values["date"] >= cutoff].assign(period="Forecast"),
+            ]
+        )
+    return pd.concat(parts, ignore_index=True)
+
+
+curves = split_at_cutoff(curves, cutoff)
+
+observations = []
+for site, coordinate, label in (
+    ("hospital_obs", "hospital_period_end", labels[1]),
+    ("ed_obs", "date", labels[2]),
+    ("wastewater_obs", "wastewater_row_date", labels[3]),
+):
+    values = observed[site]
+    frame = pd.DataFrame(
+        {
+            "date": values.coords[coordinate].values,
+            "value": values.values,
+            "panel": label,
+            "status": "Observed",
+        }
+    )
+    if site == "ed_obs":
+        reported = posterior["ed_prop_already_reported"].mean(dim=("chain", "draw"))
+        incomplete = reported.sel(date=values.date) < 1 - 1e-8
+        frame.loc[incomplete.values, "status"] = "Incomplete ED"
+    observations.append(frame)
+points = pd.concat(observations, ignore_index=True).dropna(subset=["value"])
+reference = pd.DataFrame({"panel": [labels[0]], "value": [0.0]})
+for frame in (curves, points, reference):
+    frame["panel"] = pd.Categorical(frame["panel"], categories=labels, ordered=True)
+curves["period"] = pd.Categorical(
+    curves["period"], categories=["Fitted", "Forecast"], ordered=True
+)
+colors = {"Fitted": "steelblue", "Forecast": "#e41a1c"}
+
+weekly_log_rt_signals_plot = (
+    p9.ggplot()
+    + p9.annotate(
+        "rect",
+        xmin=cutoff,
+        xmax=endpoint,
+        ymin=-np.inf,
+        ymax=np.inf,
+        fill="gray",
+        alpha=0.08,
+    )
+    + p9.geom_hline(
+        data=reference,
+        mapping=p9.aes(yintercept="value"),
+        color="#888888",
+        linetype="dotted",
+        size=0.5,
+    )
+    + p9.geom_ribbon(
+        data=curves,
+        mapping=p9.aes(x="date", ymin="lower", ymax="upper", fill="period"),
+        color=None,
+        alpha=0.15,
+        show_legend=False,
+    )
+    + p9.geom_line(
+        data=curves,
+        mapping=p9.aes(x="date", y="median", color="period", linetype="period"),
+        size=1,
+    )
+    + p9.geom_vline(xintercept=cutoff, color="#e41a1c", linetype="dashed", size=0.7)
+    + p9.geom_point(
+        data=points.loc[points["status"] == "Observed"],
+        mapping=p9.aes(x="date", y="value"),
+        shape="o",
+        color="#333333",
+        fill="#333333",
+        size=1.35,
+        stroke=0.4,
+        alpha=0.8,
+    )
+    + p9.geom_point(
+        data=points.loc[points["status"] == "Incomplete ED"],
+        mapping=p9.aes(x="date", y="value"),
+        shape="o",
+        color="#333333",
+        fill="white",
+        size=1.35,
+        stroke=0.4,
+    )
+    + p9.scale_color_manual(values=colors)
+    + p9.scale_fill_manual(values=colors)
+    + p9.scale_linetype_manual(values={"Fitted": "solid", "Forecast": "dashed"})
+    + p9.facet_wrap("~panel", ncol=1, scales="free_y")
+    + p9.scale_x_datetime(date_breaks="2 weeks", date_labels="%b %d")
+    + p9.labs(
+        x="Calendar date",
+        y="",
+        color="",
+        linetype="",
+        title="Weekly log R(t) and Fitted / Forecast Signals",
+        caption=(
+            f"Red vertical line: last observation date ({cutoff:%b %d}). Shading: forecast period.\n"
+            "Lines: medians. Bands: 90% credible interval for log R(t); 90% predictive intervals for signals.\n"
+            "Dots: observations; open dots: incomplete ED reports. ED predictions are fully reported."
+        ),
+    )
+    + theme_tutorial
+    + p9.theme(
+        figure_size=(11, 9),
+        legend_position="bottom",
+        plot_title=p9.element_text(ha="center"),
+        panel_spacing_y=0.02,
+        plot_caption=p9.element_text(size=10, ha="center"),
+        legend_text=p9.element_text(size=11),
+        axis_title_x=p9.element_text(margin={"t": 10}),
+    )
+)
+
+weekly_log_rt_signals_plot
+```
+
+Each signal retains its own dates and frequency while sharing the same calendar axis.
+The weekly latent process and all three signals can therefore be plotted from the labeled DataTree without reconstructing dates or generating another set of predictions.

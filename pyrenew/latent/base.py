@@ -260,7 +260,14 @@ class BaseLatentInfectionProcess(RandomVariable):
         tuple[_TemporalOutput, ...]
             Aggregate per-capita infections on the full history.
         """
-        return (_TemporalOutput(f"{self.name}::infections_aggregate", "history", None),)
+        return (
+            _TemporalOutput(
+                f"{self.name}::infections_aggregate",
+                "history",
+                None,
+                description="Aggregate infections per person per day.",
+            ),
+        )
 
     def default_subpop_fractions(self) -> ArrayLike | None:
         """

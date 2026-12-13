@@ -9,9 +9,8 @@ outputs need those descriptions too.
 ``prepare_model_data()`` aligns observations to the fitting calendar and retains
 coordinates for supported latent outputs. ``ModelData.for_output()`` prepares
 output dates, labels, and predictive arguments while preserving the fitting
-calendar. ``ModelOutputData.to_frame()`` labels supplied observation predictions.
-The latent coordinate records are preparation data for future result conversion;
-they do not change sampling or the current table output.
+calendar. ``ModelOutputData.to_datatree()`` labels fitted samples and supplied predictions.
+Date selection changes exported coverage without changing sampling.
 """
 
 from pyrenew.modeldata.output import ModelOutputData

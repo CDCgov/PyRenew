@@ -98,14 +98,13 @@ def test_fit_with_unavailable_reports(
         population_size=1000,
         **request.model_kwargs,
     )
-    frame = request.to_frame(samples)
-    unavailable = frame.filter(
-        pl.col("period_end").is_in([date(2026, 1, 6), date(2026, 1, 7)])
-        & (pl.col("quantity") == "expected")
+    result = request.to_datatree(posterior=model.mcmc, predictions=samples)
+    unavailable = result["predictions"]["counts_predicted"].sel(
+        date=["2026-01-06", "2026-01-07"]
     )
-    assert unavailable.height == 20
-    assert np.all(unavailable["value"].to_numpy() > 0)
-    assert frame["period_end"].max() == date(2026, 1, 9)
+    assert unavailable.size == 20
+    assert np.all(unavailable.values > 0)
+    assert result["predictions"]["date"].values[-1] == np.datetime64("2026-01-09")
 
 
 def hospital_ed() -> tuple[MultiSignalModel, ModelData, int, date]:
@@ -229,14 +228,13 @@ def mobility_counts() -> tuple[MultiSignalModel, ModelData, int, date]:
 
 
 @pytest.mark.parametrize(
-    "build,fit_days,predict_days,future_rows",
-    [(hospital_ed, 14, 28, 32), (mobility_counts, 56, 70, 24)],
+    "build,fit_days,predict_days",
+    [(hospital_ed, 14, 28), (mobility_counts, 56, 70)],
 )
 def test_count_fit_predict(
     build: Callable[[], tuple[MultiSignalModel, ModelData, int, date]],
     fit_days: int,
     predict_days: int,
-    future_rows: int,
 ) -> None:
     """Fit, extend latent paths, and compare labeled output with predictive arrays."""
     model, data, population_size, end = build()
@@ -260,11 +258,8 @@ def test_count_fit_predict(
         population_size=population_size,
         **request.model_kwargs,
     )
-    frame = request.to_frame(samples)
-    assert (
-        frame.filter(pl.col("period_end") > data.training_end).height
-        == 20 * future_rows
-    )
+    result = request.to_datatree(posterior=model.mcmc, predictions=samples)
+    assert result.attrs["prediction_end"] == end.isoformat()
     fitted = model.mcmc.get_samples()
     n_training = len(data.daily_dates)
     np.testing.assert_allclose(
@@ -273,23 +268,28 @@ def test_count_fit_predict(
         rtol=1e-5,
     )
     assert samples["latent_infections"].shape == (20, predict_days + data._n_init)
-    for row in frame.iter_rows(named=True):
-        name, draw = row["observation"], row["draw"]
-        day = (row["period_end"] - request.daily_dates[0]).days
-        if model.observations[name].aggregation == "weekly":
-            offset = (6 - request.daily_dates[0].weekday()) % 7
-            index = (day - offset - 6) // 7
-        else:
-            index = day
-        values = samples[
-            f"{name}_{'predicted' if row['quantity'] == 'expected' else 'obs'}"
-        ]
-        expected = (
-            values[draw, index]
-            if row["subpopulation"] is None
-            else values[draw, index, data.subpopulations.index(row["subpopulation"])]
-        )
-        assert row["value"] == float(expected)
+    for name, process in model.observations.items():
+        for suffix in ("predicted", "obs"):
+            site = f"{name}_{suffix}"
+            labeled = result["predictions"][site]
+            dimension = (
+                f"{name}_period_end" if process.aggregation == "weekly" else "date"
+            )
+            for index, day in enumerate(labeled[dimension].values):
+                source_day = int(
+                    (day - np.datetime64(request.daily_dates[0]))
+                    / np.timedelta64(1, "D")
+                )
+                offset, _ = process.count_calendar(
+                    len(request.daily_dates), request.daily_dates[0].weekday()
+                )
+                source_index = (
+                    source_day - offset - process.aggregation_period + 1
+                ) // process.aggregation_period
+                np.testing.assert_array_equal(
+                    labeled.isel({dimension: index}).values[0],
+                    samples[site][:, source_index],
+                )
     if build is hospital_ed:
         np.testing.assert_allclose(
             samples["ed_ascertainment_ed_visits"][:, :n_training],
@@ -324,13 +324,22 @@ def test_count_fit_predict(
         )
     else:
         assert data.subpopulations.names == ("region_1", "region_2", "region_3")
-        assert (
-            frame.filter(
-                (pl.col("period_end") > data.training_end)
-                & (pl.col("subpopulation") == "region_3")
-            ).height
-            == 20 * 8
-        )
+        for site in ("case_confirmations_obs", "confirmed_deaths_obs"):
+            forecast = result["predictions"][site].sel(subpopulation="region_3")
+            dimension = next(
+                dim for dim in forecast.dims if dim.endswith("_period_end")
+            )
+            assert (
+                forecast.sel(
+                    {
+                        dimension: slice(
+                            np.datetime64(data.training_end) + np.timedelta64(1, "D"),
+                            None,
+                        )
+                    }
+                ).size
+                == 20 * 2
+            )
 
 
 def hospital_wastewater() -> tuple[MultiSignalModel, ModelData, int, date]:
@@ -442,22 +451,17 @@ def test_measurement_fit_predict() -> None:
         population_size=population_size,
         **request.model_kwargs,
     )
-    frame = request.to_frame(samples)
-    assert frame.filter(pl.col("period_end") > data.training_end).height == 20 * 37
-    future_noisy = frame.filter(
-        (pl.col("period_end") > data.training_end)
-        & (pl.col("observation") == "wastewater")
-        & (pl.col("quantity") == "posterior_predictive")
+    result = request.to_datatree(posterior=model.mcmc, predictions=samples)
+    noisy = result["predictions"]["wastewater_obs"]
+    future_noisy = noisy.where(
+        noisy.wastewater_row_date > np.datetime64(data.training_end), drop=True
     )
-    assert future_noisy.height == 20 * 21
-    missing = frame.filter(
-        (pl.col("observation") == "wastewater")
-        & (pl.col("period_end") == date(2026, 1, 11))
+    assert future_noisy.size == 20 * 21
+    missing = noisy.where(
+        noisy.wastewater_row_date == np.datetime64("2026-01-11"), drop=True
     )
-    assert missing.height == 20 * 2
-    assert missing.filter(pl.col("quantity") == "posterior_predictive")[
-        "sensor"
-    ].unique().to_list() == ["Plant A / Lab 2"]
+    assert missing.size == 20
+    assert missing.wastewater_row_sensor.values.tolist() == ["Plant A / Lab 2"]
     assert request.sensor_labels == data.sensor_labels
     assert samples["wastewater_predicted"].shape == (20, 24, 3)
     np.testing.assert_allclose(
@@ -465,25 +469,8 @@ def test_measurement_fit_predict() -> None:
         model.mcmc.get_samples()["latent_infections_by_subpop"],
         rtol=1e-5,
     )
-    noisy_targets = (
-        request.output_rows.filter(
-            (pl.col("observation") == "wastewater")
-            & (pl.col("quantity") == "posterior_predictive")
-        )
-        .select("period_end", "subpopulation", "sensor")
-        .rows()
+    np.testing.assert_array_equal(noisy.values[0], samples["wastewater_obs"])
+    np.testing.assert_array_equal(
+        result["predictions"]["wastewater_predicted"].values[0],
+        samples["wastewater_predicted"][:, data._n_init :],
     )
-    for row in frame.filter(pl.col("observation") == "wastewater").iter_rows(
-        named=True
-    ):
-        if row["quantity"] == "expected":
-            index = (row["period_end"] - request.daily_dates[0]).days
-            expected = samples["wastewater_predicted"][
-                row["draw"], index, data.subpopulations.index(row["subpopulation"])
-            ]
-        else:
-            index = noisy_targets.index(
-                (row["period_end"], row["subpopulation"], row["sensor"])
-            )
-            expected = samples["wastewater_obs"][row["draw"], index]
-        assert row["value"] == float(expected)
