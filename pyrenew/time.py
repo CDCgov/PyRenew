@@ -395,10 +395,8 @@ def weekly_to_daily(
     of that week.
     """
 
-    validate_dow(week_start_dow, "week_start_dow")
     if output_data_first_dow is None:
         output_data_first_dow = week_start_dow
-    validate_dow(output_data_first_dow, "output_data_first_dow")
 
     offset = _weekly_leading_days(output_data_first_dow, week_start_dow)
     return jnp.repeat(

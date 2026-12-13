@@ -11,7 +11,20 @@ type _CoordinateValues = tuple[date | str | int, ...]
 
 @dataclass(frozen=True)
 class _SiteCoordinates:
-    """Event shape, dimensions, and immutable coordinate values for one site."""
+    """Event shape, dimensions, and immutable coordinate values for one site.
+
+    Attributes
+    ----------
+    event_shape
+        Array shape excluding sampling dimensions such as chain and draw.
+    dimensions
+        Dimension names in array-axis order.
+    coordinates
+        Coordinate tuples; ``coordinates[i]`` supplies labels for ``dimensions[i]``.
+    auxiliary_coordinates
+        Entries containing a coordinate name, its associated dimension names,
+        and its values, such as period starts along the period-end dimension.
+    """
 
     event_shape: tuple[int, ...]
     dimensions: tuple[str, ...]

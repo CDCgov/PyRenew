@@ -95,7 +95,21 @@ _VALID_PARAMETERIZATIONS: tuple[str, ...] = ("innovation", "state")
 
 @dataclass(frozen=True)
 class _TemporalOutput:
-    """Time range and population dimension of an existing latent output."""
+    """Time range and population dimension of an existing latent output.
+
+    Attributes
+    ----------
+    site
+        Recorded NumPyro site name, including any scope prefix.
+    time_range
+        Full infection history, initialization days, or Rt dates after initialization.
+    population_dimension
+        Trailing population dimension, or None for a one-dimensional trajectory.
+    period_size
+        Number of days per period, or None for daily values.
+    leading_days
+        Number of days in the first period before the selected time range starts.
+    """
 
     site: str
     time_range: Literal["history", "initialization", "rt_dates"]

@@ -39,7 +39,9 @@ The coordinate records are private preparation data for labeled result conversio
   | `<site>_period_end`   | Nominal ends of periods overlapping the Rt dates                    | Weekly and stepwise Rt process outputs                      |
 
 Each period output also has a `<site>_period_start` coordinate.
-Weekly periods follow the process's configured `start_dow`; stepwise periods start at `training_start`.
+Weekly periods follow the process's configured `start_dow`.
+An outer `StepwiseTemporalProcess` starts its periods at `training_start`.
+Inside a `WeeklyTemporalProcess`, stepwise periods start at the enclosing week's boundary, and each step spans `step_size` weeks.
 Both include partial boundary periods, so their nominal starts and ends can lie outside the requested dates.
 Weekly count observations continue to use only complete reporting weeks.
 
