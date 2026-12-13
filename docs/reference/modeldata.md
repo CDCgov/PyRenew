@@ -1,5 +1,9 @@
 # Model data
 
+The `modeldata` submodule carries model execution dates through to labeled fitting observations, latent trajectories, and predictions
+so that users do not need to reconstruct dates from array positions. 
+Custom temporal outputs must describe their time axis so modeldata can assign dates.
+
 `prepare_model_data()` aligns each observation process to the shared model timeline.
 For counts with reporting adjustment, supply a `reporting_cutoff_date` on the corresponding `ObservationData`.
 
