@@ -35,11 +35,11 @@ The coordinate records are private preparation data for labeled result conversio
   | --------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------- |
   | `date`                | From `training_start - timedelta(days=n_init)` through the endpoint | Infection histories and mobility susceptibility             |
   | `initialization_date` | The `n_init` days before `training_start`                           | Initialization infections                                   |
-  | `post_init_date`      | From `training_start` through the endpoint                          | Daily log Rt, Rt, adjusted Rt, and subpopulation deviations |
-  | `<site>_period_end`   | Nominal ends of periods overlapping the post-initialization dates   | Weekly and stepwise Rt process outputs                      |
+  | `rt_date`             | From `training_start` through the endpoint                          | Daily log Rt, Rt, adjusted Rt, and subpopulation deviations |
+  | `<site>_period_end`   | Nominal ends of periods overlapping the Rt dates                    | Weekly and stepwise Rt process outputs                      |
 
 Each period output also has a `<site>_period_start` coordinate.
-Weekly periods follow the process's configured `start_dow`; stepwise periods start at the first post-initialization date.
+Weekly periods follow the process's configured `start_dow`; stepwise periods start at `training_start`.
 Both include partial boundary periods, so their nominal starts and ends can lie outside the requested dates.
 Weekly count observations continue to use only complete reporting weeks.
 
@@ -63,7 +63,7 @@ Internal states, innovations, reparameterized sites, and custom outputs are not 
 
 Fitted records retain the dates of the original fitting window, including nominal period boundaries.
 Each prediction request retains the fitted records and creates coordinates for its own endpoint, with matching dates on the overlap.
-Full-history and post-initialization daily coordinates extend through `end_date`; period coordinates retain the nominal boundaries of overlapping periods.
+The `date` and `rt_date` coordinates extend through `end_date`; period coordinates retain the nominal boundaries of overlapping periods.
 Preparing data records the temporal configuration once; prepare data again after changing the model configuration.
 
 ::: pyrenew.modeldata

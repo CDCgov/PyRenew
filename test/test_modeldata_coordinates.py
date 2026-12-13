@@ -185,7 +185,7 @@ def test_coordinates_match_execution(
         for site in daily_sites:
             record = coordinates[f"{prefix}::{site}"]
             assert record.coordinates[0] == daily[3:]
-            assert record.dimensions[0] == "post_init_date"
+            assert record.dimensions[0] == "rt_date"
             if site in (
                 "log_rt_single",
                 "rt_single",

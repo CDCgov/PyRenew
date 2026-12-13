@@ -98,7 +98,7 @@ class _TemporalOutput:
     """Time range and population dimension of an existing latent output."""
 
     site: str
-    time_range: Literal["history", "initialization", "post_init"]
+    time_range: Literal["history", "initialization", "rt_dates"]
     population_dimension: Literal["single_process", "subpopulation"] | None
     period_size: int | None = None
     leading_days: int = 0
@@ -1039,7 +1039,7 @@ def _period_outputs(
 
     output = _TemporalOutput(
         site=f"{name_prefix}_{suffix}",
-        time_range="post_init",
+        time_range="rt_dates",
         population_dimension=population_dimension,
         period_size=period_size,
         leading_days=leading_days,

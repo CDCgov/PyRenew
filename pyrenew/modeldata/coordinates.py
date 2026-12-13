@@ -39,7 +39,7 @@ def _latent_coordinates(
     date_ranges = {
         "history": ("date", daily_dates),
         "initialization": ("initialization_date", daily_dates[:n_init]),
-        "post_init": ("post_init_date", daily_dates[n_init:]),
+        "rt_dates": ("rt_date", daily_dates[n_init:]),
     }
     count_outputs = (
         _TemporalOutput("latent_infections", "history", None),

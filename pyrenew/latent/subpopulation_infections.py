@@ -151,11 +151,11 @@ class BaseSubpopulationInfections(BaseLatentInfectionProcess):
                 f"{self.name}::I0_init_all_subpops", "initialization", "subpopulation"
             ),
             *(
-                _TemporalOutput(f"{self.name}::{site}", "post_init", "single_process")
+                _TemporalOutput(f"{self.name}::{site}", "rt_dates", "single_process")
                 for site in ("log_rt_baseline", "rt_baseline")
             ),
             *(
-                _TemporalOutput(f"{self.name}::{site}", "post_init", "subpopulation")
+                _TemporalOutput(f"{self.name}::{site}", "rt_dates", "subpopulation")
                 for site in ("rt_subpop", "rt_subpop_adjusted", "subpop_deviations")
             ),
             *_period_outputs(

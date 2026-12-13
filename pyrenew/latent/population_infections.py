@@ -151,7 +151,7 @@ class PopulationInfections(BaseLatentInfectionProcess):
             *super()._time_outputs(first_day_dow=first_day_dow),
             _TemporalOutput(f"{self.name}::I0_init", "initialization", None),
             *(
-                _TemporalOutput(f"{self.name}::{site}", "post_init", "single_process")
+                _TemporalOutput(f"{self.name}::{site}", "rt_dates", "single_process")
                 for site in ("log_rt_single", "rt_single", "rt_single_adjusted")
             ),
             *_period_outputs(
