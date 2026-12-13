@@ -1,4 +1,4 @@
-"""Prepare dated observations for fitting and convert predictive samples into labeled tables."""
+"""Prepare model output dates and labels and convert predictive samples into tables."""
 
 from __future__ import annotations
 
@@ -49,18 +49,19 @@ class _Selection:
 
 
 @dataclass
-class PredictionData:
-    """Specifies which dates and quantities to predict.
+class ModelOutputData:
+    """Provides dates, labels, and predictive arguments for model outputs.
 
     Adds dates, population names, and sensor labels to the resulting samples.
 
-    Obtain this object with ``ModelData.for_prediction()``. Pass ``return_sites``
+    Obtain this object with ``ModelData.for_output()``. Preparation does not sample
+    the model. The endpoint defaults to the fitting endpoint. Pass ``return_sites``
     through ``numpyro_predictive_args`` and unpack ``model_kwargs`` into
     ``posterior_predictive()``, supplying the same population size used for fitting.
     ``output_rows`` lists the requested dates and quantities before sampling,
     using the same ``expected`` and ``posterior_predictive`` labels as ``to_frame()``.
     ``training_start`` and ``training_end`` retain the fitting bounds (see
-    ``prepare_model_data()``); ``end_date`` is the prediction endpoint.
+    ``prepare_model_data()``); ``end_date`` is the requested output endpoint.
     Fitted temporal coordinates retain their original dates; prediction
     coordinates extend through ``end_date`` using the prepared configuration.
     """
@@ -146,12 +147,12 @@ class PredictionData:
         ).select(list(FRAME_SCHEMA))
 
 
-def _prepare_prediction(data: ModelData, end_date: DateInput) -> PredictionData:
+def _prepare_output(data: ModelData, end_date: DateInput) -> ModelOutputData:
     """Build independent arguments and output selections from prepared records.
 
     Returns
     -------
-    PredictionData
+    ModelOutputData
         Arguments and selected output positions for the requested horizon.
     """
     try:
@@ -253,7 +254,7 @@ def _prepare_prediction(data: ModelData, end_date: DateInput) -> PredictionData:
                     )
                 )
     rows = pl.DataFrame(output, schema=OUTPUT_SCHEMA)
-    return PredictionData(
+    return ModelOutputData(
         model_kwargs=kwargs,
         return_sites=tuple(shapes),
         training_start=data.training_start,

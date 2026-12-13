@@ -138,7 +138,7 @@ def test_coordinates_match_execution(
         {"counts": ObservationData(["2026-01-08", "2026-01-16"], [1, 2])},
         subpopulations=populations,
     )
-    prediction = data.for_prediction(end_date="2026-01-25")
+    prediction = data.for_output(end_date="2026-01-25")
     fitted_values = _sample(model, data.model_kwargs)
     prediction_values = _sample(model, prediction.model_kwargs)
     prefix = model.latent.name
@@ -248,7 +248,7 @@ def test_nested_weekly_stepwise_alignment(parameterization: Parameterization) ->
     data = prepare_model_data(
         model, {"counts": ObservationData(["2026-01-08", "2026-01-16"], [1, 2])}
     )
-    request = data.for_prediction(end_date="2026-01-25")
+    request = data.for_output(end_date="2026-01-25")
     for coordinates, kwargs, daily in (
         (data._site_coordinates, data.model_kwargs, data.daily_dates),
         (
@@ -297,8 +297,8 @@ def test_coordinate_retention(
     )
     original = data._site_coordinates.copy()
     model.latent.single_rt_process = _process("weekly", "state", "changed")
-    first = data.for_prediction(end_date="2026-01-09")
-    second = data.for_prediction(end_date="2026-01-20")
+    first = data.for_output(end_date="2026-01-09")
+    second = data.for_output(end_date="2026-01-20")
     for site, record in original.items():
         assert first._fitted_site_coordinates[site] is record
         assert second._fitted_site_coordinates[site] is record

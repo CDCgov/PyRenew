@@ -1,4 +1,4 @@
-"""Prediction dates, independent requests, and predictive-array selections."""
+"""Model output dates, independent requests, and predictive-array selections."""
 
 from collections.abc import Callable
 from datetime import date
@@ -9,7 +9,12 @@ import polars as pl
 import pytest
 
 from pyrenew.model import MultiSignalModel
-from pyrenew.modeldata import ObservationData, SubpopulationData, prepare_model_data
+from pyrenew.modeldata import (
+    ModelOutputData,
+    ObservationData,
+    SubpopulationData,
+    prepare_model_data,
+)
 
 
 @pytest.mark.parametrize(
@@ -27,7 +32,7 @@ def test_invalid_prediction_end_dates(
         modeldata_model_factory(), {"counts": ObservationData(["2026-01-04"], [1])}
     )
     with pytest.raises(error, match=f"end_date: {message}"):
-        data.for_prediction(end_date=end_date)
+        data.for_output(end_date=end_date)
 
 
 @pytest.mark.parametrize("irregular", [False, True])
@@ -48,7 +53,7 @@ def test_count_requests(
         },
         subpopulations=SubpopulationData([("B", 0.6), ("A", 0.4)]) if subpop else None,
     )
-    request = data.for_prediction(end_date="2026-01-24")
+    request = data.for_output(end_date="2026-01-24")
     assert request.model_kwargs["counts"]["obs"] is None
     assert request.return_sites == ("counts_predicted", "counts_obs")
     ends = request.output_rows.filter(pl.col("quantity") == "posterior_predictive")[
@@ -63,10 +68,19 @@ def test_count_requests(
             request.model_kwargs["counts"]["period_end_times"],
             [9] + [day for day in [16, 23] for _ in range(2 if subpop else 1)],
         )
-    assert data.for_prediction(end_date="2026-01-16").output_rows.height == 2
-    assert data.for_prediction(end_date="2026-01-10").output_rows.height == 2
+    assert data.for_output(end_date="2026-01-16").output_rows.height == 2
+    assert data.for_output(end_date="2026-01-10").output_rows.height == 2
+    for fitted_request in (data.for_output(), data.for_output(end_date=None)):
+        assert isinstance(fitted_request, ModelOutputData)
+        assert fitted_request.end_date == data.training_end
+        assert fitted_request.daily_dates == data.daily_dates
+        assert fitted_request.output_rows.height == 2
+        assert fitted_request.model_kwargs["n_days_post_init"] == 7
+        assert fitted_request.model_kwargs["counts"]["obs"] is None
+        assert fitted_request._fitted_site_coordinates == data._site_coordinates
+        assert fitted_request._prediction_site_coordinates == data._site_coordinates
     with pytest.raises(ValueError):
-        data.for_prediction(end_date="2026-01-09")
+        data.for_output(end_date="2026-01-09")
 
 
 @pytest.mark.parametrize("weekly", [False, True])
@@ -98,7 +112,7 @@ def test_prediction_disables_reporting_adjustment(
     assert not data.aligned_observations["used_in_likelihood"].any()
     supplied = data.aligned_observations.filter(pl.col("source_row").is_not_null())
     assert supplied["value"].to_list() == [0]
-    request = data.for_prediction(end_date="2026-01-17")
+    request = data.for_output(end_date="2026-01-17")
     assert request.model_kwargs["counts"]["right_truncation_offset"] is None
     assert request.model_kwargs["counts"]["obs"] is None
     model.validate_data(**request.model_kwargs)
@@ -128,12 +142,12 @@ def test_request_snapshots_and_reporting(
         model,
         {"counts": supplied},
     )
-    first = data.for_prediction(end_date="2026-01-06")
+    first = data.for_output(end_date="2026-01-06")
     assert first.model_kwargs["counts"]["right_truncation_offset"] is None
     data.model_kwargs["counts"].clear()
     data.model_kwargs["obs_start_date"] = date(2000, 1, 1)
     data.sensor_labels.clear()
-    second = data.for_prediction(end_date="2026-01-07")
+    second = data.for_output(end_date="2026-01-07")
     assert first.output_rows.height == 6
     assert second.output_rows.height == 8
     assert first.model_kwargs["n_days_post_init"] == 3
@@ -211,7 +225,7 @@ def test_fabricated_count_samples(
         },
         subpopulations=SubpopulationData([("B", 0.6), ("A", 0.4)]) if subpop else None,
     )
-    request = data.for_prediction(end_date="2026-01-06")
+    request = data.for_output(end_date="2026-01-06")
     predicted = np.arange(np.prod(predicted_shape)).reshape(predicted_shape) + 0.25
     observed = np.arange(np.prod(observed_shape)).reshape(observed_shape) + 100
     frame = request.to_frame(
@@ -235,7 +249,7 @@ def test_output_snapshot(
     data = prepare_model_data(
         modeldata_model_factory(), {"counts": ObservationData(["2026-01-04"], [1])}
     )
-    request = data.for_prediction(end_date="2026-01-04")
+    request = data.for_output(end_date="2026-01-04")
     samples = {"counts_predicted": np.ones((1, 4)), "counts_obs": np.ones((1, 4))}
     expected = request.to_frame(samples)
     request.output_rows = pl.DataFrame()
@@ -251,7 +265,7 @@ def test_output_errors_empty_and_zero_draws(
         model,
         {"counts": ObservationData(["2026-01-04"], [None])},
     )
-    request = data.for_prediction(end_date="2026-01-04")
+    request = data.for_output(end_date="2026-01-04")
     arrays = {
         "counts_predicted": np.array([[np.nan, np.nan, np.nan, 1.5]]),
         "counts_obs": np.array([[0.0, 0.0, 0.0, 2.0]]),
@@ -289,7 +303,7 @@ def test_measurement_requests_and_samples(
         },
         subpopulations=SubpopulationData([("A", 0.4), ("B", 0.6)]),
     )
-    request = data.for_prediction(end_date="2026-01-06")
+    request = data.for_output(end_date="2026-01-06")
     args = request.model_kwargs["measure"]
     np.testing.assert_array_equal(args["times"], [3, 3, 4, 5, 5, 5])
     np.testing.assert_array_equal(args["subpop_indices"], [0, 0, 1, 0, 0, 1])
@@ -326,7 +340,7 @@ def test_measurement_requests_and_samples(
         == 5
     )
     data.sensor_labels["measure"] = ("Changed",)
-    assert data.for_prediction(end_date="2026-01-07").sensor_labels["measure"] == (
+    assert data.for_output(end_date="2026-01-07").sensor_labels["measure"] == (
         "New",
         "Shared",
     )

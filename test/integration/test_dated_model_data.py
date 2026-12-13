@@ -91,7 +91,7 @@ def test_fit_with_unavailable_reports(
     )
     for gradient in jax.tree.leaves(model.mcmc.last_state.z_grad):
         assert np.all(np.isfinite(gradient))
-    request = data.for_prediction(end_date="2026-01-09")
+    request = data.for_output(end_date="2026-01-09")
     samples = model.posterior_predictive(
         rng_key=jax.random.key(43),
         numpyro_predictive_args={"return_sites": request.return_sites},
@@ -249,7 +249,7 @@ def test_count_fit_predict(
         population_size=population_size,
         **data.model_kwargs,
     )
-    request = data.for_prediction(end_date=end)
+    request = data.for_output(end_date=end)
     assert request.model_kwargs["n_days_post_init"] == predict_days
     extra = ("latent_infections", "latent_infections_by_subpop")
     if build is hospital_ed:
@@ -433,7 +433,7 @@ def test_measurement_fit_predict() -> None:
         population_size=population_size,
         **data.model_kwargs,
     )
-    request = data.for_prediction(end_date=end)
+    request = data.for_output(end_date=end)
     samples = model.posterior_predictive(
         rng_key=jax.random.key(43),
         numpyro_predictive_args={

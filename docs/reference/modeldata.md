@@ -1,7 +1,6 @@
 # Model data
 
-The `modeldata` submodule carries model execution dates through to labeled fitting observations, latent trajectories, and predictions
-so that users do not need to reconstruct dates from array positions. 
+The `modeldata` submodule carries model execution dates through to labeled fitting observations, latent trajectories, and predictions so that users do not need to reconstruct dates from array positions.
 Custom temporal outputs must describe their time axis so modeldata can assign dates.
 
 `prepare_model_data()` aligns each observation process to the shared model timeline.
@@ -20,10 +19,13 @@ Each signal uses its own cutoff and PMF.
 Other reporting random variables are not sampled during preprocessing.
 For those processes, preparation excludes only periods entirely after the cutoff; it does not infer additional unavailable days from a sampled PMF.
 
-`for_prediction()` retains supplied historical targets, including excluded fitting rows, and extends them through the requested forecast endpoint.
+`for_output()` retains supplied historical targets, including excluded fitting rows, and extends them through the requested forecast endpoint.
+It returns `ModelOutputData`.
+The optional `end_date` defaults to `training_end`; provide a later date to prepare a forecast.
+Preparing outputs does not sample the model.
 Reporting adjustment is disabled for these predictions of complete counts.
 
-`PredictionData.output_rows` and `PredictionData.to_frame()` use two `quantity` labels:
+`ModelOutputData.output_rows` and `ModelOutputData.to_frame()` use two `quantity` labels:
 
 - `expected`: conditional count means or underlying measurement signals before observation noise and sensor offsets, for each posterior draw.
 - `posterior_predictive`: generated observations, including for dates within the fitted period.

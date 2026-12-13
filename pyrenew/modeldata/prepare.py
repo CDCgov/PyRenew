@@ -31,7 +31,7 @@ from pyrenew.observation.measurement_observations import MeasurementObservation
 from pyrenew.time import _history_start
 
 if TYPE_CHECKING:
-    from pyrenew.modeldata.predict import PredictionData
+    from pyrenew.modeldata.output import ModelOutputData
 
 _LABEL_SCHEMA = {
     "observation": pl.String,
@@ -469,25 +469,29 @@ class ModelData:
     _temporal_outputs: tuple[_TemporalOutput, ...] = field(repr=False)
     _site_coordinates: dict[str, _SiteCoordinates] = field(repr=False)
 
-    def for_prediction(self, *, end_date: DateInput) -> PredictionData:
-        """Prepare fitted-period predictions and forecasts through an inclusive date.
+    def for_output(self, *, end_date: DateInput | None = None) -> ModelOutputData:
+        """Prepare output dates, labels, and arguments for predictive sampling.
 
         Parameters
         ----------
         end_date
-            Final prediction date, on or after ``training_end``. Counts follow their
+            Inclusive output endpoint, on or after ``training_end``. Defaults to
+            ``training_end`` when omitted or None. Counts follow their
             configured calendar. Fitted-period targets are supplied rows,
             including missing-valued rows. Forecasts extend beyond the inferred
             ``training_end``. Reporting adjustment is disabled.
 
         Returns
         -------
-        PredictionData
-            Independent execution arguments, return sites, and labeled targets.
+        ModelOutputData
+            Independent predictive arguments, return sites, labeled targets, and
+            fitted and output coordinates. This method does not sample the model.
         """
-        from pyrenew.modeldata.predict import _prepare_prediction
+        from pyrenew.modeldata.output import _prepare_output
 
-        return _prepare_prediction(self, end_date)
+        return _prepare_output(
+            self, self.training_end if end_date is None else end_date
+        )
 
 
 def prepare_model_data(

@@ -723,12 +723,15 @@ The first hospital forecast covers March 29--April 4.
 
 The essential prediction workflow is:
 
-1. Call `data.for_prediction(end_date=...)` to prepare inputs extending the model timeline through the requested date.
+1. Call `data.for_output(end_date=...)` to prepare inputs extending the model timeline through the requested date.
 2. Inspect the returned `prediction.output_rows` to identify the signals, quantities, and reporting periods to be predicted.
 3. Call `model.posterior_predictive()` with the prepared inputs to generate predictions from the fitted posterior.
 4. Call `prediction.to_frame()` to attach dates and labels to the draws, then select and plot the forecast periods.
 
-#### Call `data.for_prediction()`
+#### Call `data.for_output()`
+
+This returns `ModelOutputData` without sampling the model.
+The optional `end_date` defaults to the fitting endpoint; supply a later date to prepare a forecast.
 
 We specify the final prediction date, inclusive, using the prepared fitting data.
 We use `as_of_date` to select forecast periods for display.
@@ -736,7 +739,7 @@ We use `as_of_date` to select forecast periods for display.
 ```{python}
 #| label: prepare-prediction-data
 
-prediction = data.for_prediction(end_date="2026-04-11")
+prediction = data.for_output(end_date="2026-04-11")
 ```
 
 #### Inspect the prediction dates
