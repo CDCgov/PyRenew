@@ -43,11 +43,65 @@ def _latent_coordinates(
 ) -> dict[str, _SiteCoordinates]:
     """Assign dates and population labels to the supported latent outputs.
 
+    Parameters
+    ----------
+    outputs
+        Explicit site descriptions from the infection process's ``_time_outputs()``
+        method, including any weekly/coarse outputs. Dates are not inferred from
+        site names or array lengths.
+    daily_dates
+        Inclusive daily calendar from initialization start through the fitting or
+        requested output endpoint. The first ``n_init`` entries are initialization
+        days; the remaining entries begin at the observation start.
+    n_init
+        Number of initialization days at the beginning of ``daily_dates``.
+    subpopulation_labels
+        Population labels in model order. Callers supply ``(0,)`` for an unnamed
+        single population, or the supplied names, including a named singleton.
+
     Returns
     -------
     dict[str, _SiteCoordinates]
         Coordinates for latent outputs and the model's infection counts.
         Period boundaries include partial periods outside the requested dates.
+
+    Notes
+    -----
+    Daily output descriptions select these time ranges and dimension names:
+
+    - ``history`` uses ``daily_dates`` on ``date`` for infection histories and
+      mobility susceptibility.
+    - ``initialization`` uses ``daily_dates[:n_init]`` on ``initialization_date``
+      for initialization infections.
+    - ``rt_dates`` uses ``daily_dates[n_init:]`` on ``rt_date`` for daily log Rt,
+      Rt, adjusted Rt, and subpopulation deviations.
+
+    These mappings cover the described outputs of ``PopulationInfections``,
+    ``SubpopulationInfections``, and ``MobilitySubpopulationInfections``. This
+    function also adds ``MultiSignalModel``'s ``latent_infections`` and
+    ``latent_infections_by_subpop`` on the full-history calendar. Those sites
+    contain counts; the latent process's ``infections_aggregate`` contains
+    per-capita infections. Internal states, innovations, reparameterized sites,
+    and custom outputs without descriptions receive no coordinates here.
+
+    A period output replaces the daily dimension with ``<site>_period_end`` and
+    adds ``<site>_period_start`` as an auxiliary coordinate on that dimension.
+    ``period_size`` and ``leading_days`` are already expressed in days by
+    ``_period_outputs()``. The shared ``_temporal_period_calendar()`` calculation
+    includes every period overlapping the selected range. Nominal boundaries
+    can precede its first date or follow its endpoint. This differs from weekly
+    count observations, which retain only complete reporting periods.
+
+    The trailing dimension follows ``population_dimension``: None adds no axis,
+    ``single_process`` adds an axis labeled ``(0,)``, and ``subpopulation`` adds
+    the supplied ordered labels. Singleton axes are preserved. Event shapes
+    come from coordinate lengths and exclude sample dimensions such as chain
+    and draw. Coordinate values and auxiliary coordinates are immutable tuples.
+
+    Fitting and output preparation call this function with their respective
+    calendars. These records describe complete source arrays, including
+    initialization; selecting a shorter exported date range belongs to result
+    conversion.
     """
     date_ranges = {
         "history": ("date", daily_dates),

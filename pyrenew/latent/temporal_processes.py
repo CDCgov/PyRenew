@@ -1031,10 +1031,52 @@ def _period_outputs(
 ) -> tuple[_TemporalOutput, ...]:
     """Describe existing weekly/coarse outputs of an Rt temporal process.
 
+    Parameters
+    ----------
+    process
+        Temporal process whose recorded period outputs should receive dates.
+        Processes without weekly or stepwise wrappers return no descriptions.
+    name_prefix
+        Prefix passed to sampling. Recorded period sites append ``_weekly`` or
+        ``_coarse`` and retain their existing unscoped names.
+    population_dimension
+        Trailing dimension used by the process: ``single_process`` for baseline
+        or single-population Rt, or ``subpopulation`` for deviations.
+    first_day_dow
+        Weekday of the first post-initialization Rt date, with Monday as zero.
+        Required for an outer ``WeeklyTemporalProcess``.
+
     Returns
     -------
     tuple[_TemporalOutput, ...]
-        Period outputs with sizes and offsets expressed in daily units.
+        Existing period outputs on the ``rt_dates`` range, with period sizes and
+        leading-day offsets expressed in days. This function does not sample.
+
+    Notes
+    -----
+    An outer weekly process has period size 7 and leading days
+    ``(first_day_dow - process.start_dow) % 7``. An outer stepwise process has
+    period size ``process.step_size`` and zero leading days, so its first period
+    starts on the first Rt date.
+
+    Inner processes operate on their enclosing process's period index, rather
+    than its daily calendar. Translate each inner description into the enclosing
+    process's units using:
+
+    ```python
+    combined_size = outer_size * inner_size
+    combined_leading_days = outer_leading_days + outer_size * inner_leading_days
+    ```
+
+    Recursive translation expresses every returned description in days. For
+    ``WeeklyTemporalProcess(StepwiseTemporalProcess(..., step_size=2), ...)``,
+    each inner step spans 14 days and begins at the enclosing week's boundary.
+    The weekly and coarse descriptions both retain that boundary even when the
+    first requested Rt date falls partway through the period.
+
+    Pass ``first_day_dow=None`` to inner descriptions, matching sampling, which
+    does not forward the outer weekday to an inner process. An inner weekly
+    wrapper therefore raises the same missing-weekday error as sampling.
     """
     if isinstance(process, WeeklyTemporalProcess):
         if first_day_dow is None:

@@ -52,18 +52,9 @@ class _Selection:
 class ModelOutputData:
     """Provides dates, labels, and predictive arguments for model outputs.
 
-    Adds dates, population names, and sensor labels to the resulting samples.
-
-    Obtain this object with ``ModelData.for_output()``. Preparation does not sample
-    the model. The endpoint defaults to the fitting endpoint. Pass ``return_sites``
-    through ``numpyro_predictive_args`` and unpack ``model_kwargs`` into
-    ``posterior_predictive()``, supplying the same population size used for fitting.
-    ``output_rows`` lists the requested dates and quantities before sampling,
-    using the same ``expected`` and ``posterior_predictive`` labels as ``to_frame()``.
-    ``training_start`` and ``training_end`` retain the fitting bounds (see
-    ``prepare_model_data()``); ``end_date`` is the requested output endpoint.
-    Fitted temporal coordinates retain their original dates; prediction
-    coordinates extend through ``end_date`` using the prepared configuration.
+    Created by ``ModelData.for_output()`` to describe requested outputs before
+    sampling. Fitting dates remain fixed; output dates extend through the requested
+    endpoint. The object holds preparation information and contains no samples.
     """
 
     model_kwargs: dict[str, object]
