@@ -1250,4 +1250,4 @@ weekly_log_rt_signals_plot
 ```
 
 Each signal retains its own dates and frequency while sharing the same calendar axis.
-The weekly latent process and all three signals can therefore be plotted from the labeled DataTree without reconstructing dates or generating another set of predictions.
+The weekly latent process and all three signals can therefore be plotted from the labeled `DataTree` without reconstructing dates or generating another set of predictions.
