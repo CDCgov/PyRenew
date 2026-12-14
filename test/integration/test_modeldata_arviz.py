@@ -1,19 +1,26 @@
 """Fit and forecast with separate calendars, retained draws, and ArviZ diagnostics."""
 
 from collections.abc import Callable
+from unittest.mock import Mock
 
+import arviz_base as az
 import arviz_plots as azp
 import arviz_stats as azs
 import jax
 import matplotlib.pyplot as plt
 import numpy as np
+import numpyro
+import numpyro.distributions as dist
 import pytest
+import xarray as xr
+from numpyro.infer import MCMC, NUTS
 
 from pyrenew.ascertainment import IndependentAscertainment
 from pyrenew.deterministic import DeterministicVariable
 from pyrenew.latent import RandomWalk, WeeklyTemporalProcess
 from pyrenew.model import MultiSignalModel
 from pyrenew.modeldata import ObservationData, prepare_model_data
+from pyrenew.modeldata.arviz import _sample_stats
 
 
 @pytest.mark.integration
@@ -63,7 +70,7 @@ def test_multichain_thinned_conversion(
     original_model = model.mcmc.sampler.model
 
     def counted_model(*args: object, **kwargs: object) -> object:
-        """Count ArviZ's observation-recovery executions without changing the model.
+        """Count any model executions during conversion.
 
         Returns
         -------
@@ -74,8 +81,11 @@ def test_multichain_thinned_conversion(
         return original_model(*args, **kwargs)
 
     monkeypatch.setattr(model.mcmc.sampler, "_model", counted_model)
+    get_samples = Mock(wraps=model.mcmc.get_samples)
+    monkeypatch.setattr(model.mcmc, "get_samples", get_samples)
     result = output.to_datatree(posterior=model.mcmc, predictions=samples)
-    assert len(executions) == 1
+    assert not executions
+    get_samples.assert_called_once_with(group_by_chain=True)
     assert result["posterior"].sizes["chain"] == 2
     assert result["posterior"].sizes["draw"] == 6
     assert result["sample_stats"]["diverging"].shape == (2, 6)
@@ -111,4 +121,36 @@ def test_multichain_thinned_conversion(
     fitted_only = output.to_datatree(posterior=model.mcmc)
     assert "predictions" not in fitted_only.children
     assert "prediction_end" not in fitted_only.attrs
-    assert len(executions) == 2
+    assert not executions
+
+
+@pytest.mark.integration
+def test_diagnostics_match_arviz() -> None:
+    """Compare actual retained NUTS diagnostics against ArviZ's converter."""
+
+    def normal_model() -> None:
+        """Sample a scalar with a normal prior."""
+        numpyro.sample("x", dist.Normal())
+
+    posterior = MCMC(
+        NUTS(normal_model, max_tree_depth=3),
+        num_warmup=10,
+        num_samples=12,
+        thinning=2,
+        num_chains=2,
+        chain_method="sequential",
+        progress_bar=False,
+    )
+    posterior.run(
+        jax.random.key(24),
+        extra_fields=(
+            "potential_energy",
+            "energy",
+            "num_steps",
+            "accept_prob",
+            "adapt_state.step_size",
+        ),
+    )
+    expected = az.from_numpyro(posterior)["sample_stats"].to_dataset()
+    actual = _sample_stats(posterior, (2, 6))
+    xr.testing.assert_equal(actual, expected)

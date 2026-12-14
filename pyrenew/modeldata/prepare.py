@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
@@ -22,6 +23,7 @@ from pyrenew.modeldata.coordinates import (
     _latent_coordinates,
     _observation_coordinates,
     _row_grid_indices,
+    _select_observation_rows,
     _SiteCoordinates,
 )
 from pyrenew.modeldata.types import (
@@ -31,6 +33,8 @@ from pyrenew.modeldata.types import (
     NumericValue,
     ObservationData,
     SubpopulationData,
+    _copy_model_kwargs,
+    _freeze_model_kwargs,
 )
 from pyrenew.observation.count_observations import CountObservation
 from pyrenew.observation.measurement_observations import MeasurementObservation
@@ -76,15 +80,29 @@ class _Process:
     """Groups the observations and settings needed to prepare inputs for one observation process."""
 
     name: str
-    process: CountObservation | MeasurementObservation
+    is_count: bool
+    aggregate: bool
+    period_days: int
+    regular: bool
+    sites: Mapping[str, str]
     rows: tuple[_Row, ...]
     offset: int
     n_populations: int
     reporting_offset: int | None
     lookback_days: int
-    sensor_labels: tuple[str, ...] = ()
-    sensor_indices: dict[str | None, int] = field(default_factory=dict)
+    sensor_labels: tuple[str, ...]
+    sensor_indices: Mapping[str | None, int]
     unavailable_period_ends: frozenset[date] = frozenset()
+
+    def n_periods(self, n_total: int) -> int:
+        """Count complete reporting periods on the prepared daily axis.
+
+        Returns
+        -------
+        int
+            Number of complete periods after the stored calendar offset.
+        """
+        return max(0, (n_total - self.offset) // self.period_days)
 
 
 def _daily_dates(start: date, end: date) -> tuple[date, ...]:
@@ -245,18 +263,11 @@ def _calendar_rows(
     _Row
         One row per reporting period and population, including initialization.
     """
-    process = record.process
-    assert isinstance(process, CountObservation)
-    populations = (
-        (None,)
-        if process.infection_resolution() == "aggregate"
-        else range(record.n_populations)
-    )
+    assert record.is_count
+    populations = (None,) if record.aggregate else range(record.n_populations)
     for period in range(n_periods):
-        start = axis_start + timedelta(
-            days=record.offset + period * process.aggregation_period
-        )
-        end = start + timedelta(days=process.aggregation_period - 1)
+        start = axis_start + timedelta(days=record.offset + period * record.period_days)
+        end = start + timedelta(days=record.period_days - 1)
         for population in populations:
             yield _Row(start, end, None, population, None, None)
 
@@ -277,22 +288,21 @@ def _count_arguments(
     CountArguments
         Count values, indices, and applicable reporting offset.
     """
-    process = record.process
-    assert isinstance(process, CountObservation)
-    aggregate = process.infection_resolution() == "aggregate"
+    assert record.is_count
+    aggregate = record.aggregate
     args: CountArguments = {}
-    if process.reporting_schedule == "regular":
+    if record.regular:
         if prediction:
             args["obs"] = None
         else:
-            n_periods = process.count_calendar(n_total, axis_start.weekday())[1]
+            n_periods = record.n_periods(n_total)
             shape = (n_periods,) if aggregate else (n_periods, record.n_populations)
             values = np.full(shape, np.nan, dtype=dtype)
             for row in rows:
                 index = _period_index(
                     (row.end - axis_start).days,
                     record.offset,
-                    process.aggregation_period,
+                    record.period_days,
                 )
                 if _used_in_likelihood(row, record):
                     values[index if aggregate else (index, row.population)] = row.value
@@ -313,7 +323,7 @@ def _count_arguments(
             args["subpop_indices"] = jnp.asarray(
                 [row.population for row in selected], dtype=int
             )
-    if process.right_truncation_rv is not None:
+    if record.reporting_offset is not None:
         args["right_truncation_offset"] = (
             None if prediction else record.reporting_offset
         )
@@ -373,10 +383,8 @@ def _inspection_row(
         "value": None if row.value is None else float(row.value),
         "source_row": row.source,
         "time_index": time,
-        "period_index": _period_index(
-            time, record.offset, record.process.aggregation_period
-        )
-        if isinstance(record.process, CountObservation)
+        "period_index": _period_index(time, record.offset, record.period_days)
+        if record.is_count
         else None,
         "subpopulation_index": row.population,
         "sensor_index": record.sensor_indices.get(row.sensor),
@@ -449,7 +457,7 @@ def _observation_rows(
     return tuple(sorted(rows, key=_row_order))
 
 
-@dataclass
+@dataclass(frozen=True)
 class ModelData:
     """Provides the inputs needed to fit a model to dated observations.
 
@@ -462,26 +470,57 @@ class ModelData:
     shows model positions and likelihood flags; regular count grids include
     initialization and absent cells. Supplied values remain visible even when
     reporting is unavailable and they are excluded from fitting.
-    Changes to public dictionaries or tables do not alter the stored preparation
-    records.
-    Temporal output coordinates retain their fitting dates. Prepare data again
-    after changing the model's temporal configuration.
+    Preparation metadata is immutable. Argument and label dictionaries and
+    inspection tables are returned as independent editable copies; immutable
+    arrays are shared. Changes to the model do not alter this preparation.
+    Prepare data again before fitting or predicting with a changed model.
     """
 
-    model_kwargs: dict[str, object]
+    _model_kwargs: Mapping[str, object] = field(repr=False)
     training_start: date
     training_end: date
     daily_dates: tuple[date, ...]
     subpopulations: SubpopulationData | None
-    sensor_labels: dict[str, tuple[str, ...]]
-    aligned_observations: pl.DataFrame
+    _aligned_observations: pl.DataFrame = field(repr=False)
     _processes: tuple[_Process, ...] = field(repr=False)
     _n_init: int = field(repr=False)
-    _populations: SubpopulationData | None = field(repr=False)
     _temporal_outputs: tuple[_TemporalOutput, ...] = field(repr=False)
-    _site_coordinates: dict[str, _SiteCoordinates] = field(repr=False)
-    _observed_site_coordinates: dict[str, _SiteCoordinates] = field(repr=False)
-    _observed_values: dict[str, NDArray] = field(repr=False)
+    _site_coordinates: Mapping[str, _SiteCoordinates] = field(repr=False)
+    _observed_site_coordinates: Mapping[str, _SiteCoordinates] = field(repr=False)
+    _observed_values: Mapping[str, NDArray] = field(repr=False)
+
+    @property
+    def model_kwargs(self) -> dict[str, object]:
+        """Return editable fitting arguments with shared immutable arrays.
+
+        Returns
+        -------
+        dict[str, object]
+            Fresh model and per-observation argument dictionaries.
+        """
+        return _copy_model_kwargs(self._model_kwargs)
+
+    @property
+    def sensor_labels(self) -> dict[str, tuple[str, ...]]:
+        """Return sensor names in the order used by each observation process.
+
+        Returns
+        -------
+        dict[str, tuple[str, ...]]
+            Fresh dictionary containing immutable label tuples.
+        """
+        return {record.name: record.sensor_labels for record in self._processes}
+
+    @property
+    def aligned_observations(self) -> pl.DataFrame:
+        """Return an editable table of observation dates and fitting positions.
+
+        Returns
+        -------
+        polars.DataFrame
+            Independent table sharing underlying column buffers until modified.
+        """
+        return self._aligned_observations.clone()
 
     def for_output(self, *, end_date: DateInput | None = None) -> ModelOutputData:
         """Prepare output dates, labels, and arguments for predictive sampling.
@@ -658,16 +697,35 @@ def prepare_model_data(
             sorted({row.sensor for row in rows if row.sensor is not None})
         )
         record = _Process(
-            name,
-            process,
-            rows,
-            offset,
-            n_populations,
-            reporting_offset,
-            process.lookback_days(),
-            sensor_labels,
-            {label: i for i, label in enumerate(sensor_labels)},
-            unavailable_period_ends,
+            name=name,
+            is_count=is_count,
+            aggregate=process.infection_resolution() == "aggregate",
+            period_days=process.aggregation_period
+            if isinstance(process, CountObservation)
+            else 1,
+            regular=isinstance(process, CountObservation)
+            and process.reporting_schedule == "regular",
+            sites=MappingProxyType(
+                {
+                    suffix: process._sample_site_name(suffix)
+                    for suffix in (
+                        "obs",
+                        "predicted",
+                        "predicted_daily",
+                        "prop_already_reported",
+                    )
+                }
+            ),
+            rows=rows,
+            offset=offset,
+            n_populations=n_populations,
+            reporting_offset=reporting_offset,
+            lookback_days=process.lookback_days(),
+            sensor_labels=sensor_labels,
+            sensor_indices=MappingProxyType(
+                {label: i for i, label in enumerate(sensor_labels)}
+            ),
+            unavailable_period_ends=unavailable_period_ends,
         )
         records.append(record)
         kwargs[name] = (
@@ -704,22 +762,24 @@ def prepare_model_data(
     observed_coordinates: dict[str, _SiteCoordinates] = {}
     observed_values: dict[str, NDArray] = {}
     for record in records:
-        site_coordinates.update(
-            _observation_coordinates(
-                record,
-                daily_dates=daily,
-                rows=_execution_rows(record, record.rows),
-                subpopulation_labels=labels,
-            )
-        )
         all_coordinates = _observation_coordinates(
             record,
             daily_dates=daily,
             rows=record.rows,
             subpopulation_labels=labels,
         )
-        site = record.process._sample_site_name("obs")
+        site = record.sites["obs"]
         coords = all_coordinates[site]
+        site_coordinates.update(all_coordinates)
+        if not record.regular:
+            site_coordinates[site] = _select_observation_rows(
+                coords,
+                tuple(
+                    i
+                    for i, row in enumerate(record.rows)
+                    if _used_in_likelihood(row, record)
+                ),
+            )
         attrs = dict(coords.attributes)
         attrs.update(
             quantity="observed",
@@ -729,8 +789,7 @@ def prepare_model_data(
         values = np.full(coords.event_shape, np.nan)
         indices = (
             _row_grid_indices(record.rows, coords)
-            if isinstance(record.process, CountObservation)
-            and record.process.reporting_schedule == "regular"
+            if record.regular
             else tuple(range(len(record.rows)))
         )
         for index, row in zip(indices, record.rows):
@@ -738,18 +797,16 @@ def prepare_model_data(
         values.setflags(write=False)
         observed_values[site] = values
     return ModelData(
-        model_kwargs=kwargs,
+        _model_kwargs=_freeze_model_kwargs(kwargs),
         training_start=start,
         training_end=end,
         daily_dates=daily,
         subpopulations=subpopulations,
-        sensor_labels={r.name: r.sensor_labels for r in records},
-        aligned_observations=pl.DataFrame(aligned, schema=ALIGNED_SCHEMA),
+        _aligned_observations=pl.DataFrame(aligned, schema=ALIGNED_SCHEMA),
         _processes=tuple(records),
         _n_init=n_init,
-        _populations=subpopulations,
         _temporal_outputs=temporal_outputs,
-        _site_coordinates=site_coordinates,
-        _observed_site_coordinates=observed_coordinates,
-        _observed_values=observed_values,
+        _site_coordinates=MappingProxyType(site_coordinates),
+        _observed_site_coordinates=MappingProxyType(observed_coordinates),
+        _observed_values=MappingProxyType(observed_values),
     )

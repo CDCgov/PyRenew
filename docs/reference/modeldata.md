@@ -2,6 +2,13 @@
 
 The `modeldata` submodule carries model execution dates into observation labels and prepared latent coordinates, so users do not need to reconstruct dates from array positions.
 
+`ObservationData` and `SubpopulationData` are immutable inputs.
+Prepared `ModelData` and `ModelOutputData` metadata is also immutable: observation settings, dates, and labels retain their prepared values even if the configured model changes later.
+Prepare new data before fitting or predicting with a changed model.
+The `model_kwargs` and `sensor_labels` properties return fresh dictionaries, including fresh dictionaries for each observation's arguments.
+The `aligned_observations` and `output_rows` properties return independently editable tables.
+Editing these returned objects does not change the preparation; immutable arrays and column buffers are shared where possible to avoid copying their data.
+
 [prepare_model_data()](modeldata.md#pyrenew.modeldata.prepare_model_data) describes the fitting window, reporting availability, and treatment of missing or excluded observations.
 [ModelData.for_output()](modeldata.md#pyrenew.modeldata.ModelData.for_output) prepares output dates and predictive arguments; its optional endpoint defaults to the fitting endpoint.
 [ModelOutputData](modeldata.md#pyrenew.modeldata.ModelOutputData) describes how fitting and prediction dates are retained separately, and [to_datatree()](modeldata.md#pyrenew.modeldata.ModelOutputData.to_datatree) exports fitted samples and supplied predictions as an ArviZ DataTree.
@@ -35,6 +42,7 @@ results = output.to_datatree(posterior=model.mcmc)
 ```
 
 This exports `posterior`, `sample_stats`, and `observed_data` without generating predictions.
+Conversion reads retained samples and diagnostics without executing the fitted model.
 For forecasts, pass predictive arrays produced using the same request:
 
 ```python
@@ -67,5 +75,23 @@ These flags have different meanings: a fully reported prediction can be valid ev
 Observation predictions describe either an expected signal (`quantity="expected"`) or a generated observation (`quantity="posterior_predictive"`).
 Fitted count expectations retain reporting adjustment; predictions are fully reported.
 Summarize each variable separately before converting summaries to plotting tables, since daily, weekly, and irregular dimensions are independent.
+
+## Result ownership and memory
+
+The returned `DataTree` is editable and conversion does not modify its input samples.
+Sample arrays may share memory with the supplied arrays; in-place edits to writable shared arrays affect both objects.
+JAX arrays are converted to host NumPy arrays, which can require a device transfer, and their exported arrays may be read-only.
+Preserved observations are shared as read-only arrays.
+Date selection can return views that keep the full source buffer alive, including omitted initialization values.
+Each export constructs new labels and validity masks; it does not cache a result tree.
+
+For independent, writable arrays, make an explicit deep copy before editing:
+
+```python
+editable_results = results.copy(deep=True)
+```
+
+This copies the exported arrays and therefore requires additional memory.
+For summaries and plots that do not modify array values, a deep copy is unnecessary.
 
 ::: pyrenew.modeldata

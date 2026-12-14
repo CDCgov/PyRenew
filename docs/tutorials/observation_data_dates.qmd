@@ -147,6 +147,10 @@ interval = forecast.quantile([0.05, 0.5, 0.95], dim=("chain", "draw"))
 
 The `results` object also contains fitted samples in `posterior`, original observations in `observed_data`, and available MCMC diagnostics in `sample_stats` for comparing predictions with observations and assessing the fit.
 
+Prepared dates and labels are immutable, and `to_datatree()` reads the stored samples without executing the model.
+The returned tree may share sample arrays with its inputs; use `results.copy(deep=True)` if you need independent, writable arrays for editing.
+See [result ownership and memory](../reference/modeldata.md#result-ownership-and-memory) for details.
+
 The rest of this tutorial works through these steps using observation data with different frequencies, date coverage, and reporting completeness.
 
 ## Example model and data:  3 signals, 3 months

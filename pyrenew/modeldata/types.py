@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+from types import MappingProxyType
 from typing import TypedDict
 
 import jax
@@ -19,6 +20,36 @@ from pyrenew.time import convert_date
 type DateInput = date | datetime | np.datetime64 | str
 type CollectionInput[T] = Sequence[T] | NDArray[np.generic] | jax.Array | pl.Series
 type NumericValue = int | float | None
+
+
+def _freeze_model_kwargs(arguments: Mapping[str, object]) -> Mapping[str, object]:
+    """Protect model arguments and their per-observation dictionaries.
+
+    Returns
+    -------
+    Mapping[str, object]
+        Read-only dictionaries sharing immutable arrays and scalar values.
+    """
+    return MappingProxyType(
+        {
+            name: MappingProxyType(dict(value)) if isinstance(value, Mapping) else value
+            for name, value in arguments.items()
+        }
+    )
+
+
+def _copy_model_kwargs(arguments: Mapping[str, object]) -> dict[str, object]:
+    """Copy model argument dictionaries without copying immutable arrays.
+
+    Returns
+    -------
+    dict[str, object]
+        Editable arguments, including independent per-observation dictionaries.
+    """
+    return {
+        name: dict(value) if isinstance(value, Mapping) else value
+        for name, value in arguments.items()
+    }
 
 
 class CountArguments(TypedDict, total=False):

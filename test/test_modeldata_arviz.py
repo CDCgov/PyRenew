@@ -6,11 +6,11 @@ from datetime import date
 from unittest.mock import Mock
 
 import arviz_base as az
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from numpy.typing import NDArray
 from numpyro.infer import MCMC
-from xarray import DataTree
 
 from pyrenew.model import MultiSignalModel
 from pyrenew.modeldata import ObservationData, SubpopulationData, prepare_model_data
@@ -19,7 +19,7 @@ from pyrenew.modeldata.coordinates import _SiteCoordinates
 
 
 @pytest.fixture
-def posterior_factory(monkeypatch: pytest.MonkeyPatch) -> Callable[..., MCMC]:
+def posterior_factory() -> Callable[..., MCMC]:
     """Supply retained samples without fitting; integration tests exercise real MCMC.
 
     Returns
@@ -27,27 +27,6 @@ def posterior_factory(monkeypatch: pytest.MonkeyPatch) -> Callable[..., MCMC]:
     Callable[..., MCMC]
         Factory for mock fitted-sample providers.
     """
-
-    def convert(posterior: MCMC, **kwargs: object) -> DataTree:
-        """Return the supplied fitted arrays and retained sampler diagnostics.
-
-        Returns
-        -------
-        xarray.DataTree
-            Fitted samples and synthetic divergence flags.
-        """
-        assert kwargs["log_likelihood"] is False
-        assert kwargs["pred_dims"] == {}
-        assert kwargs["sample_dims"] == ["chain", "draw"]
-        return az.from_dict(
-            {
-                "posterior": posterior.get_samples(),
-                "sample_stats": {"diverging": np.zeros((2, 3), dtype=bool)},
-            },
-            dims=kwargs["dims"],
-        )
-
-    monkeypatch.setattr("pyrenew.modeldata.arviz.az.from_numpyro", convert)
 
     def make(samples: dict[str, NDArray] | None = None) -> MCMC:
         """Build a fitted-sample provider with two chains and three retained draws.
@@ -61,6 +40,10 @@ def posterior_factory(monkeypatch: pytest.MonkeyPatch) -> Callable[..., MCMC]:
         posterior.get_samples.return_value = (
             {"parameter": np.arange(6).reshape(2, 3)} if samples is None else samples
         )
+        posterior.get_extra_fields.return_value = {
+            "diverging": np.zeros((2, 3), dtype=bool)
+        }
+        posterior.sampler = Mock(_max_tree_depth=3, model=None)
         return posterior
 
     return make
@@ -107,6 +90,8 @@ def test_count_conversion(
         }
     )
     result = output.to_datatree(posterior=posterior, predictions=samples)
+    posterior.get_samples.assert_called_once_with(group_by_chain=True)
+    posterior.get_extra_fields.assert_called_once_with(group_by_chain=True)
     assert set(result.children) == {
         "posterior",
         "sample_stats",
@@ -292,8 +277,12 @@ def test_initialization_and_conflicting_coordinates(
         "posterior"
     ][init_site].shape == (2, 3, 3)
     record = output._prediction_site_coordinates["latent_infections"]
-    output._prediction_site_coordinates["conflict"] = replace(
-        record, coordinates=((date(2000, 1, 1),) * 4,)
+    output = replace(
+        output,
+        _prediction_site_coordinates={
+            **output._prediction_site_coordinates,
+            "conflict": replace(record, coordinates=((date(2000, 1, 1),) * 4,)),
+        },
     )
     with pytest.raises(ValueError, match="conflicting coordinate 'history_date'"):
         output.to_datatree(
@@ -323,8 +312,9 @@ def test_period_selection() -> None:
         period_selection="overlap",
     )
     for rule, expected in (("overlap", [10, 20]), ("complete", [20])):
+        values = np.array([10, 20])
         result = _label_dataset(
-            {"x": np.array([10, 20])},
+            {"x": values},
             {"x": replace(record, period_selection=rule)},
             group="observed_data",
             training_start=date(2026, 1, 8),
@@ -333,6 +323,136 @@ def test_period_selection() -> None:
             population=None,
         )
         np.testing.assert_array_equal(result.x, expected)
+        assert np.shares_memory(result.x.values, values)
+
+
+@pytest.mark.parametrize("weekly", [False, True])
+def test_result_array_ownership(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+    posterior_factory: Callable[..., MCMC],
+    weekly: bool,
+) -> None:
+    """Exports share NumPy samples; deep copies permit isolated value edits."""
+    data = prepare_model_data(
+        modeldata_model_factory(weekly=weekly),
+        {"counts": ObservationData(["2026-01-10"], [1])},
+    )
+    output = data.for_output(end_date="2026-01-17")
+    fitted = np.ones((2, 3, len(data.daily_dates)))
+    predictions = {
+        "latent_infections": np.full((6, len(output.daily_dates)), 3.0),
+        "counts_obs": np.full(
+            (6,) + output._prediction_site_coordinates["counts_obs"].event_shape, 4.0
+        ),
+    }
+    result = output.to_datatree(
+        posterior=posterior_factory({"latent_infections": fitted}),
+        predictions=predictions,
+    )
+    assert np.shares_memory(result["posterior"]["latent_infections"].values, fitted)
+    for name, values in predictions.items():
+        assert np.shares_memory(result["predictions"][name].values, values)
+    np.testing.assert_array_equal(fitted, 1.0)
+    np.testing.assert_array_equal(predictions["latent_infections"], 3.0)
+    np.testing.assert_array_equal(predictions["counts_obs"], 4.0)
+    predictions["latent_infections"][0, -1] = 7.0
+    assert result["predictions"]["latent_infections"].values[0, 0, -1] == 7.0
+    result["posterior"]["latent_infections"].values[0, 0, -1] = 8.0
+    assert fitted[0, 0, -1] == 8.0
+    observed = result["observed_data"]["counts_obs"].values
+    with pytest.raises(ValueError, match="read-only"):
+        observed[...] = 99
+    editable = result.copy(deep=True)
+    for group in result.children:
+        for name in result[group].data_vars:
+            assert not np.shares_memory(
+                editable[group][name].values, result[group][name].values
+            )
+    editable["predictions"]["latent_infections"].values[...] = 99
+    editable["observed_data"]["counts_obs"].values[...] = 99
+    assert result["predictions"]["latent_infections"].values[0, 0, -1] == 7.0
+    np.testing.assert_array_equal(observed, [1])
+
+
+def test_jax_results_can_be_copied_for_editing(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+    posterior_factory: Callable[..., MCMC],
+) -> None:
+    """An explicit deep copy makes converted JAX samples independently editable."""
+    data = prepare_model_data(
+        modeldata_model_factory(), {"counts": ObservationData(["2026-01-04"], [1])}
+    )
+    values = jnp.ones((2, 3, len(data.daily_dates)))
+    result = data.for_output().to_datatree(
+        posterior=posterior_factory({"latent_infections": values})
+    )
+    editable = result.copy(deep=True)
+    editable["posterior"]["latent_infections"].values[...] = 99
+    np.testing.assert_array_equal(result["posterior"]["latent_infections"], 1.0)
+    np.testing.assert_array_equal(values, 1.0)
+
+
+@pytest.mark.parametrize("max_depth", [None, 3, (8, 3)])
+def test_sampler_statistics(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+    posterior_factory: Callable[..., MCMC],
+    max_depth: int | tuple[int, int] | None,
+) -> None:
+    """Retained diagnostics keep sample axes and ArviZ's names and signs."""
+    output = prepare_model_data(
+        modeldata_model_factory(), {"counts": ObservationData(["2026-01-04"], [1])}
+    ).for_output()
+    posterior = posterior_factory()
+    posterior.sampler._max_tree_depth = max_depth
+    energy = np.arange(6.0).reshape(2, 3)
+    posterior.get_extra_fields.return_value = {
+        "potential_energy": energy,
+        "energy": energy + 1,
+        "num_steps": np.array([[1, 3, 7], [2, 4, 6]]),
+        "accept_prob": np.full((2, 3), 0.8),
+        "adapt_state.step_size": np.full((2, 3), 0.1),
+        "nested": {"x": energy},
+        "tuple_stat": (energy,),
+    }
+    with az.rc_context({"data.sample_dims": ["sample"], "data.index_origin": 1}):
+        result = output.to_datatree(posterior=posterior)
+    stats = result["sample_stats"]
+    assert stats.sizes == {"chain": 2, "draw": 3}
+    assert stats["chain"].values.tolist() == [0, 1]
+    assert stats["draw"].values.tolist() == [0, 1, 2]
+    np.testing.assert_array_equal(stats["lp"], -energy)
+    np.testing.assert_array_equal(stats["energy"], energy + 1)
+    np.testing.assert_allclose(stats["acceptance_rate"], 0.8)
+    np.testing.assert_allclose(stats["step_size"], 0.1)
+    np.testing.assert_array_equal(stats["tree_depth"], [[1, 2, 3], [2, 3, 3]])
+    if max_depth is None:
+        assert "reached_max_tree_depth" not in stats
+    else:
+        np.testing.assert_array_equal(
+            stats["reached_max_tree_depth"], [[False, False, True], [False, True, True]]
+        )
+    assert "nested" not in stats and "tuple_stat" not in stats
+    np.testing.assert_array_equal(energy, np.arange(6.0).reshape(2, 3))
+
+
+def test_missing_and_mismatched_statistics(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+    posterior_factory: Callable[..., MCMC],
+) -> None:
+    """Empty diagnostics retain sample axes; incompatible diagnostics are rejected."""
+    output = prepare_model_data(
+        modeldata_model_factory(), {"counts": ObservationData(["2026-01-04"], [1])}
+    ).for_output()
+    posterior = posterior_factory()
+    posterior.get_extra_fields.return_value = {}
+    stats = output.to_datatree(posterior=posterior)["sample_stats"]
+    assert not stats.data_vars
+    assert stats.sizes == {"chain": 2, "draw": 3}
+    posterior.get_extra_fields.return_value = {
+        "diverging": np.zeros((1, 3), dtype=bool)
+    }
+    with pytest.raises(ValueError, match="sample_stats, site 'diverging'"):
+        output.to_datatree(posterior=posterior)
 
 
 def test_initialization_validity_and_empty_rows(

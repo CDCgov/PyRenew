@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
-from math import prod
 from typing import TYPE_CHECKING, Literal, cast
 
 if TYPE_CHECKING:
@@ -16,11 +15,15 @@ type _CoordinateValues = tuple[date | str | int, ...]
 
 @dataclass(frozen=True)
 class _ObservationMetadata:
-    """Flattened fitting flags and count availability on a site's source event shape."""
+    """Fitting flags and count availability on a site's source event shape.
+
+    ``expected_indices=None`` uses the expected signal's entire grid; a tuple
+    selects the positions corresponding to irregular observation rows.
+    """
 
     used_in_likelihood: tuple[bool, ...]
     expected_site: str | None = None
-    expected_indices: tuple[int, ...] = ()
+    expected_indices: tuple[int, ...] | None = None
     available: tuple[bool, ...] = ()
 
 
@@ -207,21 +210,17 @@ def _observation_coordinates(
         Source coordinates and observation metadata for each recorded output.
     """
     from pyrenew.modeldata.prepare import _calendar_rows, _used_in_likelihood
-    from pyrenew.observation.count_observations import CountObservation
 
-    process = record.process
-    is_count = isinstance(process, CountObservation)
-    aggregate = process.infection_resolution() == "aggregate"
+    is_count = record.is_count
+    aggregate = record.aggregate
     dimensions: tuple[str, ...] = ("date",) if aggregate else ("date", "subpopulation")
     coordinates: tuple[_CoordinateValues, ...] = (
         (daily_dates,) if aggregate else (daily_dates, subpopulation_labels)
     )
     daily = _SiteCoordinates(tuple(map(len, coordinates)), dimensions, coordinates)
     grid = daily
-    if isinstance(process, CountObservation) and process.aggregation_period > 1:
-        _, n_periods = process.count_calendar(
-            len(daily_dates), daily_dates[0].weekday()
-        )
+    if is_count and record.period_days > 1:
+        n_periods = record.n_periods(len(daily_dates))
         periods = tuple(
             dict.fromkeys(
                 (row.start, row.end)
@@ -245,10 +244,7 @@ def _observation_coordinates(
             period_selection="complete",
         )
     generated = grid
-    if (
-        not isinstance(process, CountObservation)
-        or process.reporting_schedule == "irregular"
-    ):
+    if not record.regular:
         dimension = f"{record.name}_row"
         auxiliary: list[tuple[str, tuple[str, ...], _CoordinateValues]] = []
         if is_count:
@@ -303,51 +299,45 @@ def _observation_coordinates(
             tuple(auxiliary),
         )
     result = {
-        process._sample_site_name("predicted"): _observation_attributes(
-            record, grid, "expected"
-        ),
-        process._sample_site_name("obs"): _observation_attributes(
+        record.sites["predicted"]: _observation_attributes(record, grid, "expected"),
+        record.sites["obs"]: _observation_attributes(
             record, generated, "posterior_predictive"
         ),
     }
-    if isinstance(process, CountObservation):
-        if process.aggregation_period > 1:
-            result[process._sample_site_name("predicted_daily")] = (
-                _observation_attributes(record, daily, "expected")
+    if is_count:
+        if record.period_days > 1:
+            result[record.sites["predicted_daily"]] = _observation_attributes(
+                record, daily, "expected"
             )
-        if process.right_truncation_rv is not None:
-            result[process._sample_site_name("prop_already_reported")] = (
-                _SiteCoordinates(
-                    (len(daily_dates),),
-                    ("date",),
-                    (daily_dates,),
-                    attributes=(
-                        (
-                            "description",
-                            "Fraction already reported by the fitting cutoff; dimensionless.",
-                        ),
+        if record.reporting_offset is not None:
+            result[record.sites["prop_already_reported"]] = _SiteCoordinates(
+                (len(daily_dates),),
+                ("date",),
+                (daily_dates,),
+                attributes=(
+                    (
+                        "description",
+                        "Fraction already reported by the fitting cutoff; dimensionless.",
                     ),
-                )
+                ),
             )
+    grid_used = _grid_likelihood_mask(record, grid)
     for site, coords in result.items():
         if dict(coords.attributes).get("quantity") == "expected":
             result[site] = replace(
                 coords,
-                observation=_ObservationMetadata(_grid_likelihood_mask(record, coords)),
+                observation=_ObservationMetadata(
+                    grid_used
+                    if coords.dimensions == grid.dimensions
+                    else _grid_likelihood_mask(record, coords)
+                ),
             )
-    expected_site = process._sample_site_name("predicted")
-    generated_site = process._sample_site_name("obs")
-    regular = (
-        isinstance(process, CountObservation)
-        and process.reporting_schedule == "regular"
-    )
-    indices = (
-        tuple(range(prod(grid.event_shape)))
-        if regular
-        else _row_grid_indices(rows, grid)
-    )
+    expected_site = record.sites["predicted"]
+    generated_site = record.sites["obs"]
+    regular = record.regular
+    indices = None if regular else _row_grid_indices(rows, grid)
     used = (
-        _grid_likelihood_mask(record, grid)
+        grid_used
         if regular
         else tuple(_used_in_likelihood(row, record) for row in rows)
     )
@@ -364,17 +354,56 @@ def _observation_coordinates(
         )
         width = 1 if aggregate else len(subpopulation_labels)
         grid_available = tuple(flag for flag in daily_available for _ in range(width))
-        available = tuple(grid_available[index] for index in indices)
+        available = (
+            grid_available
+            if indices is None
+            else tuple(grid_available[index] for index in indices)
+        )
     result[generated_site] = replace(
         result[generated_site],
         observation=_ObservationMetadata(
             used,
             expected_site if is_count else None,
-            indices if is_count else (),
+            indices if is_count else None,
             available,
         ),
     )
     return result
+
+
+def _select_observation_rows(
+    coordinates: _SiteCoordinates, indices: tuple[int, ...]
+) -> _SiteCoordinates:
+    """Select fitting rows from irregular count or measurement coordinates.
+
+    Returns
+    -------
+    _SiteCoordinates
+        Selected row labels and metadata, with consecutive row coordinates.
+    """
+    if len(indices) == coordinates.event_shape[0]:
+        return coordinates
+    metadata = coordinates.observation
+    assert metadata is not None
+    return replace(
+        coordinates,
+        event_shape=(len(indices),),
+        coordinates=(tuple(range(len(indices))),),
+        auxiliary_coordinates=tuple(
+            (name, dims, tuple(values[i] for i in indices))
+            for name, dims, values in coordinates.auxiliary_coordinates
+        ),
+        observation=replace(
+            metadata,
+            used_in_likelihood=tuple(metadata.used_in_likelihood[i] for i in indices),
+            expected_indices=tuple(metadata.expected_indices[i] for i in indices)
+            if metadata.expected_indices is not None
+            else None,
+            available=tuple(metadata.available[i] for i in indices)
+            if metadata.available
+            else (),
+        ),
+    )
 
 
 def _row_grid_indices(
@@ -404,11 +433,13 @@ def _grid_likelihood_mask(record: _Process, grid: _SiteCoordinates) -> tuple[boo
 
     width = grid.event_shape[1] if len(grid.event_shape) > 1 else 1
     used = [False] * (grid.event_shape[0] * width)
+    positions = {day: i for i, day in enumerate(grid.coordinates[0])}
     for row in record.rows:
         if not _used_in_likelihood(row, record):
             continue
-        for i, day in enumerate(cast(tuple[date, ...], grid.coordinates[0])):
-            if row.start <= day <= row.end:
+        for offset in range((row.end - row.start).days + 1):
+            i = positions.get(row.start + timedelta(days=offset))
+            if i is not None:
                 used[i * width + (row.population or 0)] = True
     return tuple(used)
 
@@ -423,9 +454,7 @@ def _observation_attributes(
     _SiteCoordinates
         Coordinate record with observation attributes.
     """
-    from pyrenew.observation.count_observations import CountObservation
-
-    kind = "count" if isinstance(record.process, CountObservation) else "measurement"
+    kind = "count" if record.is_count else "measurement"
     description = (
         "Conditional count mean on the reporting grid."
         if quantity == "expected" and kind == "count"

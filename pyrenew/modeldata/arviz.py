@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 import arviz_base as az
 import numpy as np
+import numpyro
 import xarray as xr
 from jax.typing import ArrayLike
 from numpy.typing import NDArray
@@ -154,9 +155,8 @@ def _select_dates(
             if record.period_selection == "overlap"
             else array[record.auxiliary_coordinates[0][0]]
         )
-        array = array.isel(
-            {dimension: boundary.values >= np.datetime64(training_start)}
-        )
+        start = int(np.searchsorted(boundary.values, np.datetime64(training_start)))
+        array = array.isel({dimension: slice(start, None)})
     return array
 
 
@@ -186,10 +186,15 @@ def _attach_observation_metadata(
     if sample_shape and metadata.expected_site is not None:
         expected = arrays.get(metadata.expected_site)
         if expected is not None:
-            available = ~np.isnan(
-                expected.reshape((*sample_shape, -1))[..., metadata.expected_indices]
-            )
-            valid = available.reshape(sample_shape + record.event_shape)
+            if metadata.expected_indices is None:
+                valid = ~np.isnan(expected)
+            else:
+                available = ~np.isnan(
+                    expected.reshape((*sample_shape, -1))[
+                        ..., metadata.expected_indices
+                    ]
+                )
+                valid = available.reshape(sample_shape + record.event_shape)
         else:
             available = np.asarray(metadata.available, dtype=bool).reshape(
                 record.event_shape
@@ -266,6 +271,46 @@ def _label_dataset(
     return dataset
 
 
+def _sample_stats(posterior: MCMC, sample_shape: tuple[int, ...]) -> xr.Dataset:
+    """Label retained sampler diagnostics using ArviZ names and transformations.
+
+    Returns
+    -------
+    xarray.Dataset
+        Available diagnostics on the posterior's chain and draw axes.
+    """
+    names = {
+        "potential_energy": "lp",
+        "adapt_state.step_size": "step_size",
+        "num_steps": "n_steps",
+        "accept_prob": "acceptance_rate",
+    }
+    statistics: dict[str, NDArray] = {}
+    for name, value in posterior.get_extra_fields(group_by_chain=True).items():
+        if isinstance(value, (dict, tuple)):
+            continue
+        values = np.asarray(value)
+        statistics[names.get(name, name)] = (
+            -values if name == "potential_energy" else values
+        )
+        if name == "num_steps":
+            depth = np.log2(values).astype(int) + 1
+            statistics["tree_depth"] = depth
+            max_depth = getattr(posterior.sampler, "_max_tree_depth", None)
+            if isinstance(max_depth, tuple):
+                max_depth = max_depth[1]
+            if max_depth is not None:
+                statistics["reached_max_tree_depth"] = depth >= max_depth
+    _validate_shapes(statistics, {}, "sample_stats", sample_shape)
+    coordinates = dict(zip(("chain", "draw"), map(np.arange, sample_shape)))
+    return az.dict_to_dataset(
+        statistics,
+        inference_library=numpyro,
+        sample_dims=["chain", "draw"],
+        coords=coordinates,
+    ).assign_coords(coordinates)
+
+
 def _to_datatree(
     output: ModelOutputData,
     *,
@@ -291,32 +336,10 @@ def _to_datatree(
         raise ValueError(
             f"posterior: expected nonempty (chain, draw) axes, got {sample_shape}"
         )
-    _validate_shapes(
-        samples, output._fitted_site_coordinates, "posterior", sample_shape
-    )
-    source_dims = {
-        site: [f"{site}_source_dim_{i}" for i in range(values.ndim - 2)]
-        for site, values in samples.items()
-    }
-    for site, record in output._fitted_site_coordinates.items():
-        source_dims.setdefault(
-            site, [f"{site}_source_dim_{i}" for i in range(len(record.event_shape))]
-        )
-    converted = az.from_numpyro(
-        posterior,
-        dims=source_dims,
-        pred_dims={},
-        sample_dims=["chain", "draw"],
-        log_likelihood=False,
-    )
     population = None if output.subpopulations is None else output.subpopulations.name
-    fitted = {
-        str(site): array.values
-        for site, array in converted["posterior"].data_vars.items()
-    }
     groups = {
         "posterior": _label_dataset(
-            fitted,
+            samples,
             output._fitted_site_coordinates,
             group="posterior",
             sample_shape=sample_shape,
@@ -324,7 +347,7 @@ def _to_datatree(
             include_initialization=include_initialization,
             population=population,
         ),
-        "sample_stats": converted["sample_stats"].to_dataset(),
+        "sample_stats": _sample_stats(posterior, sample_shape),
         "observed_data": _label_dataset(
             output._observed_values,
             output._observed_site_coordinates,
@@ -347,7 +370,7 @@ def _to_datatree(
             site: values.reshape(sample_shape + values.shape[1:])
             for site, values in flat.items()
         }
-        labeled = _label_dataset(
+        groups["predictions"] = _label_dataset(
             arrays,
             output._prediction_site_coordinates,
             group="predictions",
@@ -356,29 +379,6 @@ def _to_datatree(
             include_initialization=include_initialization,
             population=population,
         )
-        prediction_tree = az.from_dict(
-            {
-                "predictions": {
-                    str(site): array.values for site, array in labeled.data_vars.items()
-                }
-            },
-            pred_dims={
-                str(site): list(array.dims[2:])
-                for site, array in labeled.data_vars.items()
-            },
-            pred_coords={
-                str(name): coord.values
-                for name, coord in labeled.coords.items()
-                if name in labeled.dims
-            },
-            sample_dims=["chain", "draw"],
-        )
-        dataset = (
-            prediction_tree["predictions"].to_dataset().assign_coords(labeled.coords)
-        )
-        for variable in labeled.data_vars:
-            dataset[variable].attrs.update(labeled[variable].attrs)
-        groups["predictions"] = dataset
     result = xr.DataTree.from_dict(groups)
     result.attrs.update(
         training_start=output.training_start.isoformat(),

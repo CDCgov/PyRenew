@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from types import MappingProxyType
 
 import jax.numpy as jnp
 import polars as pl
@@ -29,8 +30,13 @@ from pyrenew.modeldata.prepare import (
     _Row,
     _row_order,
 )
-from pyrenew.modeldata.types import DateInput, SubpopulationData, _date
-from pyrenew.observation.count_observations import CountObservation
+from pyrenew.modeldata.types import (
+    DateInput,
+    SubpopulationData,
+    _copy_model_kwargs,
+    _date,
+    _freeze_model_kwargs,
+)
 from pyrenew.time import _history_start
 
 OUTPUT_SCHEMA = {
@@ -44,28 +50,63 @@ OUTPUT_SCHEMA = {
 }
 
 
-@dataclass
+@dataclass(frozen=True)
 class ModelOutputData:
     """Provides dates, labels, and predictive arguments for model outputs.
 
     Created by ``ModelData.for_output()`` to describe requested outputs before
     sampling. Fitting dates remain fixed; output dates extend through the requested
     endpoint. The object holds preparation information and contains no samples.
+    Metadata is immutable; argument and label dictionaries and output tables
+    are returned as independent editable copies with shared immutable arrays.
     """
 
-    model_kwargs: dict[str, object]
+    _model_kwargs: Mapping[str, object] = field(repr=False)
     return_sites: tuple[str, ...]
     training_start: date
     training_end: date
     end_date: date
     daily_dates: tuple[date, ...]
     subpopulations: SubpopulationData | None
-    sensor_labels: dict[str, tuple[str, ...]]
-    output_rows: pl.DataFrame
-    _fitted_site_coordinates: dict[str, _SiteCoordinates] = field(repr=False)
-    _prediction_site_coordinates: dict[str, _SiteCoordinates] = field(repr=False)
-    _observed_site_coordinates: dict[str, _SiteCoordinates] = field(repr=False)
-    _observed_values: dict[str, NDArray] = field(repr=False)
+    _sensor_labels: Mapping[str, tuple[str, ...]] = field(repr=False)
+    _output_rows: pl.DataFrame = field(repr=False)
+    _fitted_site_coordinates: Mapping[str, _SiteCoordinates] = field(repr=False)
+    _prediction_site_coordinates: Mapping[str, _SiteCoordinates] = field(repr=False)
+    _observed_site_coordinates: Mapping[str, _SiteCoordinates] = field(repr=False)
+    _observed_values: Mapping[str, NDArray] = field(repr=False)
+
+    @property
+    def model_kwargs(self) -> dict[str, object]:
+        """Return editable predictive arguments with shared immutable arrays.
+
+        Returns
+        -------
+        dict[str, object]
+            Fresh model and per-observation argument dictionaries.
+        """
+        return _copy_model_kwargs(self._model_kwargs)
+
+    @property
+    def sensor_labels(self) -> dict[str, tuple[str, ...]]:
+        """Return sensor names in the order used by each observation process.
+
+        Returns
+        -------
+        dict[str, tuple[str, ...]]
+            Fresh dictionary containing immutable label tuples.
+        """
+        return dict(self._sensor_labels)
+
+    @property
+    def output_rows(self) -> pl.DataFrame:
+        """Return an editable table of requested observation outputs.
+
+        Returns
+        -------
+        polars.DataFrame
+            Independent table sharing underlying column buffers until modified.
+        """
+        return self._output_rows.clone()
 
     def to_datatree(
         self,
@@ -97,13 +138,26 @@ class ModelOutputData:
             ``predictions`` when supplied. Sampling axes remain ``chain`` and
             ``draw``. Fitted results retain their endpoint; predictions use this
             request's endpoint. Count validity and fitting participation are
-            separate auxiliary coordinates. This method does not fit or predict,
-            although ArviZ executes the fitted model to recover observed sites.
+            separate auxiliary coordinates. This method does not execute the
+            model, fit, or predict.
 
         Raises
         ------
         ValueError
             If sample counts, known event shapes, or shared coordinates disagree.
+
+        Notes
+        -----
+        Conversion does not modify supplied samples. The returned tree is
+        editable, but its sample arrays may share memory with the inputs and
+        retain their writeability. In-place edits to shared writable arrays
+        affect both objects. JAX samples are converted to host NumPy arrays;
+        this may require a device transfer. Preserved observations are shared
+        as read-only arrays.
+
+        Use ``results.copy(deep=True)`` for independent, writable arrays before
+        editing values. Date selection can return views that retain the full
+        source buffer, including omitted initialization values.
         """
         from pyrenew.modeldata.arviz import _to_datatree
 
@@ -135,7 +189,7 @@ def _prepare_output(data: ModelData, end_date: DateInput) -> ModelOutputData:
         "n_days_post_init": (end - data.training_start).days + 1,
         "obs_start_date": data.training_start,
     }
-    populations = data._populations
+    populations = data.subpopulations
     if populations is not None:
         kwargs["subpop_fractions"] = jnp.asarray(populations.fractions)
     prediction_coordinates = _latent_coordinates(
@@ -147,12 +201,11 @@ def _prepare_output(data: ModelData, end_date: DateInput) -> ModelOutputData:
     return_sites: list[str] = []
     output: list[dict[str, object]] = []
     for record in data._processes:
-        process = record.process
-        is_count = isinstance(process, CountObservation)
-        aggregate = process.infection_resolution() == "aggregate"
+        is_count = record.is_count
+        aggregate = record.aggregate
         targets = list(record.rows)
-        if isinstance(process, CountObservation):
-            _, n_periods = process.count_calendar(len(daily), axis_start.weekday())
+        if is_count:
+            n_periods = record.n_periods(len(daily))
             targets.extend(
                 row
                 for row in _calendar_rows(record, axis_start, n_periods)
@@ -192,8 +245,8 @@ def _prepare_output(data: ModelData, end_date: DateInput) -> ModelOutputData:
             labels = _inspection_row(row, record, populations, axis_start)
             time = (row.end - axis_start).days
             index = (
-                _period_index(time, record.offset, process.aggregation_period)
-                if isinstance(process, CountObservation)
+                _period_index(time, record.offset, record.period_days)
+                if is_count
                 else time
             )
             expected_index: tuple[int, ...]
@@ -218,11 +271,10 @@ def _prepare_output(data: ModelData, end_date: DateInput) -> ModelOutputData:
                 )
     rows = pl.DataFrame(output, schema=OUTPUT_SCHEMA)
     fitted_only_sites = {
-        record.process._sample_site_name("prop_already_reported")
-        for record in data._processes
+        record.sites["prop_already_reported"] for record in data._processes
     }
     return ModelOutputData(
-        model_kwargs=kwargs,
+        _model_kwargs=_freeze_model_kwargs(kwargs),
         return_sites=tuple(
             dict.fromkeys(
                 (
@@ -241,10 +293,10 @@ def _prepare_output(data: ModelData, end_date: DateInput) -> ModelOutputData:
         end_date=end,
         daily_dates=daily,
         subpopulations=populations,
-        sensor_labels={r.name: r.sensor_labels for r in data._processes},
-        output_rows=rows.clone(),
-        _fitted_site_coordinates=data._site_coordinates.copy(),
-        _prediction_site_coordinates=prediction_coordinates,
-        _observed_site_coordinates=data._observed_site_coordinates.copy(),
-        _observed_values=data._observed_values.copy(),
+        _sensor_labels=MappingProxyType(data.sensor_labels),
+        _output_rows=rows,
+        _fitted_site_coordinates=data._site_coordinates,
+        _prediction_site_coordinates=MappingProxyType(prediction_coordinates),
+        _observed_site_coordinates=data._observed_site_coordinates,
+        _observed_values=data._observed_values,
     )

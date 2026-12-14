@@ -295,15 +295,15 @@ def test_coordinate_retention(
         {"counts": ObservationData(["2026-01-08"], [1])},
         subpopulations=SubpopulationData([("Only", 1.0)]) if named else None,
     )
-    original = data._site_coordinates.copy()
+    original = dict(data._site_coordinates)
     model.latent.single_rt_process = _process("weekly", "state", "changed")
     first = data.for_output(end_date="2026-01-09")
     second = data.for_output(end_date="2026-01-20")
     for site, record in original.items():
         assert first._fitted_site_coordinates[site] is record
         assert second._fitted_site_coordinates[site] is record
-    assert first._fitted_site_coordinates is not second._fitted_site_coordinates
-    assert first._fitted_site_coordinates is not data._site_coordinates
+    assert first._fitted_site_coordinates is second._fitted_site_coordinates
+    assert first._fitted_site_coordinates is data._site_coordinates
     assert first._prediction_site_coordinates is not second._prediction_site_coordinates
     assert data._site_coordinates == original
     assert "log_rt_single_weekly" not in second._prediction_site_coordinates
@@ -313,13 +313,55 @@ def test_coordinate_retention(
     record = original["latent_infections"]
     with pytest.raises(FrozenInstanceError):
         setattr(record, "event_shape", (99,))
-    first._fitted_site_coordinates.clear()
-    first._prediction_site_coordinates.clear()
+    with pytest.raises(TypeError):
+        first._fitted_site_coordinates["changed"] = record
+    with pytest.raises(TypeError):
+        first._prediction_site_coordinates["changed"] = record
     assert second._fitted_site_coordinates == original
     assert data._site_coordinates == original
     assert second._prediction_site_coordinates["latent_infections"].coordinates[0][
         -1
     ] == date(2026, 1, 20)
+
+
+@pytest.mark.parametrize("irregular", [False, True])
+def test_weekly_likelihood_masks(
+    modeldata_model_factory: Callable[..., MultiSignalModel], irregular: bool
+) -> None:
+    """Weekly participation marks seven daily cells only for fitted populations."""
+    data = prepare_model_data(
+        modeldata_model_factory(
+            subpop=True, weekly=True, irregular=irregular, reporting=True
+        ),
+        {
+            "counts": ObservationData(
+                ["2026-01-10", "2026-01-10", "2026-01-17"],
+                [1, None, 2],
+                subpopulations=["B", "A", "A"],
+                reporting_cutoff_date="2026-01-10",
+            )
+        },
+        subpopulations=SubpopulationData([("B", 0.6), ("A", 0.4)]),
+    )
+    weekly = data._site_coordinates["counts_predicted"].observation
+    daily = data._site_coordinates["counts_predicted_daily"].observation
+    assert weekly.used_in_likelihood == (True, False, False, False)
+    expected_daily = np.zeros((17, 2), dtype=bool)
+    expected_daily[3:10, 0] = True
+    np.testing.assert_array_equal(
+        np.asarray(daily.used_in_likelihood).reshape(17, 2), expected_daily
+    )
+    fitted = data._site_coordinates["counts_obs"]
+    observed = data._observed_site_coordinates["counts_obs"]
+    if irregular:
+        assert fitted.event_shape == (1,)
+        assert fitted.observation.used_in_likelihood == (True,)
+        assert observed.observation.used_in_likelihood == (True, False, False)
+        assert dict((name, values) for name, _, values in fitted.auxiliary_coordinates)[
+            "counts_row_source_row"
+        ] == (0,)
+    else:
+        assert fitted.observation.used_in_likelihood is weekly.used_in_likelihood
 
 
 def test_period_output_scope() -> None:
