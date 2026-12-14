@@ -72,14 +72,82 @@ from pyrenew.modeldata import *
 
 ## Overview
 
-PyRenew lets you define a MultiSignalModel and fit it to observation data from one or more sources.
+PyRenew lets you define a `MultiSignalModel` and fit it to observation data from one or more sources.
 Calling `model.run()` fits the model using MCMC, producing posterior draws of model parameters and latent quantities, including infections.
 Calling `model.posterior_predictive()` then uses those draws to generate predictions, including recent outcomes not yet reported and future outcomes.
 
-These two steps require different inputs.
+A shared model timeline connects observations from different sources with fitted and predicted quantities, so that each observation period and each value of a latent process correspond to the appropriate dates.
+The `pyrenew.modeldata` module organizes inputs and outputs on this timeline
+
+- `ModelData` contains the prepared fitting inputs
+- `ModelOutputData` provides the dates and labels used to organize fitted and predictive samples
+
 For fitting, we supply the available observations and their dates.
 For prediction, we specify how far the model timeline should extend.
-This tutorial shows how to prepare those inputs when observation data have different frequencies, cover different periods, and include incompletely reported counts.
+This tutorial shows how to prepare inputs and work with dated outputs when observation data have different frequencies, cover different periods, and include incompletely reported counts.
+
+## Workflow
+
+The workflow begins with a configured model and a dictionary of `ObservationData` objects, one for each observation source.
+`prepare_model_data()` returns the `ModelData` object whose inputs we pass to the model for fitting:
+
+```python
+data = prepare_model_data(
+    model,
+    observations,
+    subpopulations=subpopulations,
+)
+model.run(
+    num_warmup=500,
+    num_samples=500,
+    rng_key=random.key(42),
+    population_size=metadata["population"],
+    **data.model_kwargs,
+)
+```
+
+We can then examine the model fit.
+Calling `data.for_output()` prepares the output dates and labels; `to_datatree()` applies them to the fitted samples and returns an [ArviZ DataTree](https://arviz-devs.github.io/EABM/Chapters/DataTree.html) results for analysis.
+
+```python
+output = data.for_output()
+results = output.to_datatree(posterior=model.mcmc)
+
+infections = results["posterior"]["latent_infections"]
+interval = infections.quantile([0.05, 0.5, 0.95], dim=("chain", "draw"))
+```
+
+The results also contain the original observations in observed_data and available MCMC diagnostics in sample_stats, which we can use during model development to assess the fit and investigate sampling problems.
+
+Once data has been prepared and the model fitted, `data.for_output()` creates a `ModelOutputData` object with the inputs needed to forecast future observations and latent quantities, such as infections, through the requested date.
+
+```python
+prediction = data.for_output(end_date="2026-04-11")
+predictive_samples = model.posterior_predictive(
+    rng_key=random.key(43),
+    numpyro_predictive_args={"return_sites": prediction.return_sites},
+    population_size=metadata["population"],
+    **prediction.model_kwargs,
+)
+```
+
+Calling `prediction.to_datatree()` attaches dates and labels to fitted and predictive samples and returns a `DataTree` for analysis.
+Here, forecast infections are selected by date and summarized with a median and 90% interval:
+
+```python
+results = prediction.to_datatree(
+    posterior=model.mcmc,
+    predictions=predictive_samples,
+)
+
+infections = results["predictions"]["latent_infections"]
+forecast = infections.sel(date=slice("2026-03-31", "2026-04-11"))
+interval = forecast.quantile([0.05, 0.5, 0.95], dim=("chain", "draw"))
+```
+
+The `results` object also contains fitted samples in `posterior`, original observations in `observed_data`, and available MCMC diagnostics in `sample_stats` for comparing predictions with observations and assessing the fit.
+
+The rest of this tutorial works through these steps using observation data with different frequencies, date coverage, and reporting completeness.
 
 ## Example model and data:  3 signals, 3 months
 
