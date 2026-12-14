@@ -117,7 +117,7 @@ infections = results["posterior"]["latent_infections"]
 interval = infections.quantile([0.05, 0.5, 0.95], dim=("chain", "draw"))
 ```
 
-The results also contain the original observations in observed_data and available MCMC diagnostics in sample_stats, which we can use during model development to assess the fit and investigate sampling problems.
+The results also contain the original observations in `observed_data` and available MCMC diagnostics in sample_stats, which we can use during model development to assess the fit and investigate sampling problems.
 
 Once data has been prepared and the model fitted, `data.for_output()` creates a `ModelOutputData` object with the inputs needed to forecast future observations and latent quantities, such as infections, through the requested date.
 
