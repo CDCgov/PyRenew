@@ -1,5 +1,7 @@
 """Assign calendar dates and population labels to supported model outputs."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Literal, cast
