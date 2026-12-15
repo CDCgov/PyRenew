@@ -1,4 +1,4 @@
-"""Check the tutorial snapshot's reporting, weekly periods, and date preparation."""
+"""Check the tutorial data's reporting, weekly periods, and date preparation."""
 
 import json
 from datetime import date, timedelta
@@ -16,7 +16,7 @@ from pyrenew.modeldata import ObservationData, SubpopulationData, prepare_model_
 from test.test_helpers import count_process
 
 
-def test_snapshot_dates_and_columns() -> None:
+def test_example_dates_and_columns() -> None:
     """Check the bundled observation tables' coverage, labels, and value types."""
     tables = load_modeldata_example()
     metadata = load_modeldata_example_metadata()
@@ -24,11 +24,7 @@ def test_snapshot_dates_and_columns() -> None:
     hospital, ed, wastewater = (
         tables[name] for name in ("hospital", "ed", "wastewater")
     )
-    assert metadata["as_of"] == "2026-03-31"
     assert metadata["ed"]["reporting_cutoff_date"] == "2026-03-30"
-    for frame in (hospital, ed, wastewater):
-        assert frame["as_of"].dtype == pl.Date
-        assert frame["as_of"].unique().to_list() == [date(2026, 3, 31)]
     assert hospital["jurisdiction"].unique().to_list() == [metadata["jurisdiction"]]
     assert ed["state_abb"].unique().to_list() == [metadata["jurisdiction"]]
     assert ed["disease"].unique().to_list() == [metadata["disease"]]
@@ -56,7 +52,7 @@ def test_snapshot_dates_and_columns() -> None:
     assert np.isfinite(wastewater["pcr_target_avg_conc"].log().to_numpy()).all()
 
 
-def test_snapshot_modeldata_preparation(
+def test_example_modeldata_preparation(
     modeldata_measurement_model: MultiSignalModel,
 ) -> None:
     """Prepare all three signals and verify omission, masking, and prediction dates."""

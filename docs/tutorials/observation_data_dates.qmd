@@ -108,6 +108,7 @@ model.run(
 
 We can then examine the model fit.
 Calling `data.for_output()` prepares the output dates and labels; `to_datatree()` applies them to the fitted samples and returns an [ArviZ DataTree](https://arviz-devs.github.io/EABM/Chapters/DataTree.html) results for analysis.
+Note that to_datatree() attaches dates and labels to stored samples; it does not run the model again.
 
 ```python
 output = data.for_output()
@@ -147,10 +148,6 @@ interval = forecast.quantile([0.05, 0.5, 0.95], dim=("chain", "draw"))
 
 The `results` object also contains fitted samples in `posterior`, original observations in `observed_data`, and available MCMC diagnostics in `sample_stats` for comparing predictions with observations and assessing the fit.
 
-Prepared dates and labels are immutable, and `to_datatree()` reads the stored samples without executing the model.
-The returned tree may share sample arrays with its inputs; use `results.copy(deep=True)` if you need independent, writable arrays for editing.
-See [result ownership and memory](../reference/modeldata.md#result-ownership-and-memory) for details.
-
 The rest of this tutorial works through these steps using observation data with different frequencies, date coverage, and reporting completeness.
 
 ## Example model and data:  3 signals, 3 months
@@ -170,35 +167,27 @@ Preparing these data involves two tasks:
 
 - *Construct a shared model timeline.* `pyrenew.modeldata` uses the supplied observation dates and periods to construct a timeline covering all three signals, accounting for their different frequencies and date coverage.
 
-- *Account for incomplete reporting where needed.* Based on our knowledge of each signal's data feed, we configure reporting-delay adjustment separately for each observation process.
-  In this example, only the ED process includes a reporting-delay distribution.
-  Its `ObservationData` must supply a `reporting_cutoff_date` alongside the observation dates and counts.
-  This date anchors the reporting ages used to calculate completeness.
+- *Account for incomplete reporting where needed.* Based on our knowledge of each signal's data feed, we configure reporting-delay adjustment only for observation processes whose recent counts may be incomplete.
+  The observation process specifies a reporting-delay distribution, which the model uses to adjust expected counts for incomplete reporting.
+  Its corresponding `ObservationData` object supplies a `reporting_cutoff_date`, which determines how much time each observation has had to be reported and thus its expected completeness.
+  This adjustment is described in detail in the tutorial on [right-truncation for count data](right_truncation.md).
 
-The synthetic data files have separate columns for the observation date, value, and `as_of` date, which identifies the data snapshot available on that date.
 The loaders return Polars data frames with dates already parsed.
+Each feed has its own observation periods and reporting schedule.
+Weekly hospital counts run through week ending March 28, daily ED counts are run through March 30, and irregular wastewater measurements run through March 27.
+
+The tables below show the first and last row of each dataset; `…` represents the intervening rows.
 
 ```{python}
 #| label: load-example-observations
 
 tables = datasets.load_modeldata_example()
 metadata = datasets.load_modeldata_example_metadata()
-as_of_date = date.fromisoformat(metadata["as_of"])
 
 hospital = tables["hospital"]
 ed = tables["ed"]
 wastewater = tables["wastewater"]
 ```
-
-Suppose today is March 31, 2026, and we want to forecast from today through April 11 using the data available as of today.
-In that case, all datasets will have `as_of` date of 2026-03-31.
-Note that we could use datasets pulled on different dates, in which case the `as_of` dates would differ; the `as_of` column isn't used when aligning the observation data to the common model timeline and reporting-delay adjustments are configured separately for each signal, with the appropriate `reporting_cutoff_date` specified accordingly.
-
-Each feed has its own observation periods and reporting schedule.
-Hospital counts extend through the week ending March 28, ED counts through March 30, and wastewater measurements through March 27.
-
-The tables below show the first and last row of each dataset; `…` represents the intervening rows.
-
 ```{python}
 #| label: format-observation-excerpts
 #| echo: false
@@ -223,7 +212,6 @@ def first_and_last_rows(data: pl.DataFrame) -> pd.DataFrame:
 
 Each hospital row contains the admission count for a Sunday--Saturday week, labeled by its Saturday `weekendingdate`.
 The available counts run from the week ending January 3 through the week ending March 28.
-March 28 is the last Saturday before the Tuesday, March 31 snapshot, so these counts cover the latest complete week.
 
 ```{python}
 #| label: inspect-hospital-observations
@@ -234,8 +222,9 @@ first_and_last_rows(hospital)
 #### ED visits, daily counts
 
 Each ED row contains the number of visits on its `date` that have been reported in this snapshot.
-ED observations extend through March 30.
-Recent counts are incomplete because some visits have not yet been reported; thus the model specifies a reporting-delay adjustment.
+ED observations are reported through March 30.
+For recent dates, e.g., March 27 through March 30, these counts may be incomplete because some visits have not yet been reported; thus the model specifies a reporting-delay adjustment.
+This example uses the same hypothetical reporting delay distribution as in the right-truncation tutorial: on March 30th, 40% of March 30 visits are expected to have been reported, 70% of the March 29 visits, 90% of the March 28 visits, and counts for March 27 and earlier are assumed to be complete.
 
 ```{python}
 #| label: inspect-ed-observations
@@ -247,7 +236,7 @@ first_and_last_rows(ed)
 
 Wastewater rows contain measurements from one treatment plant, `example_catchment`, analyzed by `example_lab`.
 The date in `sample_collect_date` is when the sample was collected.
-The samples were collected on irregular dates from January 5 through March 27, and their results are available in this snapshot.
+The samples were collected on irregular dates from January 5 through March 27.
 For simplicity, this synthetic dataset uses a single catchment area and lab and covers the entire fictional population,
 
 ```{python}
@@ -258,7 +247,7 @@ first_and_last_rows(wastewater)
 
 ## Aligning the signals to one daily timeline
 
-Across all three datasets the data-fetch date is the same everywhere: `as_of=2026-03-31`, but the observation dates cover different periods:
+As shown above, the observation dates cover different periods:
 
   | Signal              | Number of observations | First observation     | Last observation     |
   | ------------------- | ---------------------: | --------------------- | -------------------- |
@@ -273,8 +262,7 @@ Each signal contributes observations on only part of this daily timeline.
 Dates without an observation for a signal are unobserved, not zero.
 
 The shared observation window runs from December 28 through March 30.
-It begins with the first day included in the hospital count for the week ending January 3, and ends with the latest ED visit date.
-The March 31 snapshot date does not itself extend this window.
+It begins with the first day included in the hospital count for the week ending January 3, and ends with the latest reported ED visit date.
 
 ```{python}
 #| label: prepare-observation-timeline
@@ -286,9 +274,8 @@ ed_dates = pd.to_datetime(ed["date"].to_list())
 wastewater_dates = pd.to_datetime(wastewater["sample_collect_date"].to_list())
 shared_start = min(hospital_starts.min(), ed_dates.min(), wastewater_dates.min())
 shared_end = max(hospital_ends.max(), ed_dates.max(), wastewater_dates.max())
-snapshot_date = pd.Timestamp(metadata["as_of"])
 timeline_start = shared_start - pd.Timedelta(days=7)
-timeline_end = snapshot_date + pd.Timedelta(days=7)
+timeline_end = shared_end + pd.Timedelta(days=7)
 
 coverage = pd.DataFrame(
     {
@@ -410,16 +397,6 @@ timeline_colors = {
         ha="right",
         size=14,
     )
-    + p9.annotate(
-        "segment",
-        x=snapshot_date,
-        xend=snapshot_date,
-        y=-0.25,
-        yend=3.6,
-        linetype="dashed",
-        color="#777777",
-    )
-    + p9.annotate("text", x=snapshot_date, y=3.9, label="As of\nMar 31", size=14)
     + p9.scale_color_manual(values=timeline_colors, guide=None)
     + p9.scale_x_datetime(
         breaks=pd.to_datetime(
@@ -499,8 +476,7 @@ The essential data preparation workflow is:
 
 Because `prepare_model_data()` requires a dictionary mapping each model observation process name to its `ObservationData` object, we instantiate these objects as a Python dictionary whose keys identify the corresponding process.
 
-- For ED visits, we supply `reporting_cutoff_date="2026-03-30"` to anchor the model's reporting-delay adjustment.
-  With the specified delay distribution, March 30 counts are expected to be 40% complete.
+- The ED snapshot available on March 31 contains reports received through March 30, so we supply `reporting_cutoff_date="2026-03-30"`.
 
 - For wastewater, we also supply the treatment-plant and laboratory labels and the wastewater concentrations are converted to the natural-log scale expected by the model.
 
@@ -583,6 +559,8 @@ The model also includes initialization days before December 28, beginning on the
 
 To see which observations will contribute to fitting, we select rows from `data.aligned_observations` covering March 22--30 and plot each signal on the model timeline.
 Blue cells contain supplied observations: one hospital total for March 22--28, daily ED counts, and two wastewater measurements.
+Hatching marks ED counts with expected reporting completeness below 100%, calculated from the reporting-delay PMF and the March 30 cutoff.
+These counts still contribute to fitting; the percentages show their expected reporting completeness.
 Red cells mark days without wastewater observations.
 The gray hospital block covers part of an incomplete week, for which there is no weekly total.
 Neither red nor gray cells contribute to the likelihood; they do not represent observed zeros.
@@ -608,8 +586,12 @@ recent_observations = data.aligned_observations.filter(
 #| fig-cap: >-
 #|   Observation availability, March 22–30.
 #|   Blue cells contain supplied observations used in fitting; red cells indicate missing observations, and gray cells indicate an incomplete hospital reporting week.
+#|   Hatched blue cells mark incomplete ED reporting; percentages give expected reporting completeness, not exact fractions of the observed counts.
 #|   Red and gray cells contribute no likelihood.
 #|   The daily grid illustrates availability without adding rows to the model inputs.
+
+import matplotlib.dates as mdates
+from matplotlib.patches import Patch, Rectangle
 
 aligned_plot_data = pd.DataFrame(recent_observations.to_dicts())
 for column in ["period_start", "period_end"]:
@@ -670,6 +652,18 @@ observation_cells["label_date"] = (
     + (observation_cells["period_end"] - observation_cells["period_start"]) / 2
 )
 
+ed_reporting_cdf = np.cumsum(metadata["ed"]["reporting_delay_pmf"])
+ed_reporting_cutoff = pd.Timestamp(observations["ed"].reporting_cutoff_date)
+ed_cells = observation_cells.loc[
+    observation_cells["observation"].eq("ed")
+    & observation_cells["used_in_likelihood"].eq(True)
+].copy()
+ed_reporting_ages = (ed_reporting_cutoff - ed_cells["period_end"]).dt.days.to_numpy()
+ed_cells["completeness"] = ed_reporting_cdf[
+    np.minimum(ed_reporting_ages, len(ed_reporting_cdf) - 1)
+]
+incomplete_ed_cells = ed_cells.loc[~np.isclose(ed_cells["completeness"], 1.0)]
+
 aligned_observations_plot = (
     p9.ggplot(observation_cells)
     + p9.geom_rect(
@@ -685,6 +679,7 @@ aligned_observations_plot = (
     )
     + p9.geom_text(
         p9.aes(x="label_date", y="row", label="label"),
+        data=observation_cells.drop(index=incomplete_ed_cells.index),
         size=12,
         color="#222222",
     )
@@ -719,19 +714,81 @@ aligned_observations_plot = (
         y="",
         fill="",
         title="Observations Available for Fitting",
+        subtitle="Hatching marks incomplete ED reporting; all blue cells contribute to fitting.",
+        caption=(
+            f"Reporting cutoff: {ed_reporting_cutoff:%B} {ed_reporting_cutoff.day}, "
+            f"{ed_reporting_cutoff.year}. Percentages are expected fractions reported, "
+            "calculated from the reporting-delay PMF.\n"
+            "All ED counts remain in fitting; the model adjusts expected counts. "
+            "Percentages are not exact fractions of these observed counts."
+        ),
     )
     + theme_observation_dates
     + p9.theme(
-        figure_size=(12, 4.5),
+        figure_size=(14, 6.2),
         legend_position="top",
+        legend_text=p9.element_text(size=13),
         panel_grid_major=p9.element_blank(),
         panel_grid_minor=p9.element_blank(),
         axis_ticks_major_y=p9.element_blank(),
         plot_title=p9.element_text(ha="left"),
+        plot_subtitle=p9.element_text(size=13, ha="left", margin={"b": 10}),
+        plot_caption=p9.element_text(size=11, ha="left", margin={"t": 12}),
     )
 )
 
-aligned_observations_plot
+# Plotnine does not support hatching, so add it to the Matplotlib figure.
+aligned_observations_figure = aligned_observations_plot.draw()
+aligned_observations_axes = aligned_observations_figure.axes[0]
+for cell in incomplete_ed_cells.itertuples():
+    cell_date = mdates.date2num(cell.period_end)
+    aligned_observations_axes.add_patch(
+        Rectangle(
+            (cell_date - 0.48, 0.66),
+            0.96,
+            0.68,
+            facecolor="none",
+            edgecolor="#6e8497",
+            hatch="///",
+            linewidth=0.6,
+            zorder=4,
+        )
+    )
+    for label_y, label, font_size, color in [
+        (1.13, f"{cell.value:.0f}", 12, "#222222"),
+        (0.84, f"{cell.completeness:.0%} expected", 9, "#805015"),
+    ]:
+        aligned_observations_axes.text(
+            cell_date,
+            label_y,
+            label,
+            ha="center",
+            va="center",
+            fontsize=font_size,
+            color=color,
+            zorder=5,
+            bbox={
+                "facecolor": "white",
+                "alpha": 0.85,
+                "edgecolor": "none",
+                "pad": 1.5,
+            },
+        )
+aligned_observations_axes.legend(
+    handles=[
+        Patch(
+            facecolor="#bdd7ee",
+            edgecolor="#6e8497",
+            hatch="///",
+            label="Used in fitting; incomplete reporting",
+        )
+    ],
+    loc="lower left",
+    bbox_to_anchor=(0, 1.0),
+    frameon=False,
+    fontsize=11,
+)
+aligned_observations_figure
 ```
 
 At the right edge of the training window, the three signals contribute different information:
@@ -743,23 +800,10 @@ At the right edge of the training window, the three signals contribute different
   They remain in the likelihood, with reporting adjustment applied to the model's expected counts.
 
 - Wastewater: The last measurement is March 27.
-  There are no measurements on March 28--30, so those days contribute no wastewater likelihood.
+  There are no measurements on dates March 22, 24, 25, 26, 28, 29,30, so those days contribute no wastewater likelihood.
 
 The daily infection process nevertheless continues through March 30.
 Missing observations do not shorten the shared timeline or become observed zeros.
-
-**Account for incomplete ED reporting**
-
-To account for incomplete ED reporting, we supply a `reporting_cutoff_date` in the ED ObservationData object and configure the model's `right_truncation_rv` with a reporting-delay PMF.
-This example assumes that the ED snapshot available on March 31 contains reports received through March 30.
-We therefore supply March 30 as `reporting_cutoff_date`, which anchors the reporting-delay calculation.
-Together, these determine the expected proportion reported for each observation date, (see the tutorial on [right-truncation for count data](right_truncation.md) for further details).
-
-In this example, these imply that 40% of March 30 visits are expected to have been reported by the cutoff, 70% of the March 29 visits, 90% of the March 28 visits, and counts for March 27 and earlier are complete under this assumption.
-These proportions describe reporting in expectation; they are not exact fractions of each realized count.
-
-`prepare_model_data()` preserves the supplied counts and passes their reporting alignment to the model.
-During fitting, the model adjusts its expected counts for incomplete reporting.
 
 #### Fitting the model to the prepared data
 
@@ -826,7 +870,7 @@ We select simulated observations (`quantity="posterior_predictive"`) for periods
 
 forecast_targets = prediction.output_rows.filter(
     (pl.col("quantity") == "posterior_predictive")
-    & (pl.col("period_end") >= as_of_date)
+    & (pl.col("period_end") > data.training_end)
 )
 target_summary = forecast_targets.group_by("observation", maintain_order=True).agg(
     pl.col("period_start").min().alias("first_period_start"),
@@ -858,17 +902,20 @@ predictive_samples = model.posterior_predictive(
 )
 ```
 
-#### Label and plot the forecasts
+## Retrieving and using model outputs
 
 We use `prediction.to_datatree()` to attach dates, population labels, and sensor labels to fitted and predictive samples.
 The result keeps separate `posterior`, `sample_stats`, `observed_data`, and `predictions` groups.
-Variables with `quantity="posterior_predictive"` contain replicated observations across the fitted and forecast periods, generated using the fitted posterior.
-Their predictive intervals show uncertainty in those generated observations, including observation noise.
+The `predictions` group contains both the weekly latent log R(t) and generated observations, while `observed_data` contains the supplied observations.
+The DataTree attributes record the fitting and prediction endpoints.
 
-We summarize posterior predictive observations from March 22 onward using medians and central 90% intervals, covering both fitted and forecast periods.
+We summarize the full fitted and forecast timelines using medians and central 90% intervals over `chain` and `draw`.
+Each variable is summarized on its own dates.
+For the top panel, we select `log_rt_baseline_weekly`, the weekly latent log R(t) before infection feedback, and use its values directly on the log scale.
+The other panels show hospital admissions, ED visits, and wastewater measurements.
 
 ```{python}
-#| label: summarize-forecast-draws
+#| label: summarize-full-timelines
 
 results = prediction.to_datatree(
     posterior=model.mcmc,
@@ -894,173 +941,6 @@ def summarize_signal(
         }
     )
 
-
-# Summarize independently so weekly, daily, and row dimensions stay separate.
-forecast_group = results["predictions"]
-prediction_summary = pd.concat(
-    [
-        summarize_signal(
-            forecast_group["hospital_obs"],
-            forecast_group["hospital_period_end"],
-            "hospital",
-        ),
-        summarize_signal(forecast_group["ed_obs"], forecast_group["date"], "ed"),
-        summarize_signal(
-            forecast_group["wastewater_obs"],
-            forecast_group["wastewater_row_date"],
-            "wastewater",
-        ),
-    ],
-    ignore_index=True,
-)
-prediction_summary = prediction_summary.loc[
-    prediction_summary["period_end"] >= pd.Timestamp("2026-03-22")
-].sort_values(["observation", "period_end"])
-```
-
-Hospital predictions represent complete weekly totals, displayed as one-day boxes on their Saturday reporting dates.
-ED predictions represent fully reported daily counts, and wastewater predictions are log concentrations at supplied sample dates during fitting and daily dates during forecasting.
-The fitted timeline ends March 30; the first hospital forecast covers March 29--April 4, spanning fitted and future days.
-
-```{python}
-#| label: fig-signal-forecasts
-#| echo: false
-#| fig-cap: >-
-#|   Boxes show central 90 percent posterior predictive intervals, with horizontal lines at the medians.
-#|   Each box is one day wide; hospital boxes show weekly totals on their Saturday reporting dates.
-#|   Gray boxes show fitted-period summaries and blue boxes show forecasts.
-#|   Diamonds show observed values, drawn on top at the observation date or week-ending date.
-#|   Hollow diamonds mark incompletely reported ED counts for March 28–30; ED predictions represent fully reported counts.
-#|   A dashed boundary lies between March 30 and March 31.
-#|   The hospital forecast for March 29–April 4 is shown on April 4.
-#|   Fitted wastewater summaries use supplied sample dates, leaving gaps between samples.
-
-prediction_plot_data = prediction_summary.copy()
-observed_plot_data = pd.DataFrame(
-    data.aligned_observations.filter(
-        pl.col("used_in_likelihood") & (pl.col("period_end") >= date(2026, 3, 22))
-    ).to_dicts()
-)
-signal_labels = {
-    "hospital": "Hospital admissions (weekly totals)",
-    "ed": "ED visits (daily counts)",
-    "wastewater": "Wastewater (log concentration)",
-}
-for frame in [prediction_plot_data, observed_plot_data]:
-    frame["period_end"] = pd.to_datetime(frame["period_end"])
-    frame["signal"] = pd.Categorical(
-        frame["observation"].map(signal_labels),
-        categories=list(signal_labels.values()),
-        ordered=True,
-    )
-prediction_plot_data["left"] = prediction_plot_data["period_end"] - pd.Timedelta(
-    hours=12
-)
-prediction_plot_data["right"] = prediction_plot_data["period_end"] + pd.Timedelta(
-    hours=12
-)
-prediction_plot_data["period"] = np.where(
-    prediction_plot_data["period_end"] < pd.Timestamp(as_of_date),
-    "Fitted period",
-    "Forecast",
-)
-observed_plot_data["status"] = np.where(
-    (observed_plot_data["observation"] == "ed")
-    & (observed_plot_data["period_end"] >= pd.Timestamp("2026-03-28")),
-    "Observed ED (incomplete)",
-    "Observed",
-)
-prediction_colors = {"Fitted period": "#555555", "Forecast": "#2166ac"}
-observation_fills = {"Observed": "#171717", "Observed ED (incomplete)": "white"}
-
-signal_forecasts_plot = (
-    p9.ggplot(prediction_plot_data)
-    + p9.geom_rect(
-        p9.aes(xmin="left", xmax="right", ymin="lower", ymax="upper", fill="period"),
-        color="white",
-        size=0.3,
-        alpha=0.2,
-    )
-    + p9.geom_segment(
-        p9.aes(x="left", xend="right", y="median", yend="median", color="period"),
-        size=0.8,
-    )
-    + p9.geom_vline(
-        xintercept=pd.Timestamp(as_of_date) - pd.Timedelta(hours=12),
-        linetype="dashed",
-        color="#777777",
-    )
-)
-for status, point_fill in observation_fills.items():
-    signal_forecasts_plot += p9.geom_point(
-        data=observed_plot_data.loc[observed_plot_data["status"] == status],
-        mapping=p9.aes(x="period_end", y="value", shape="status"),
-        inherit_aes=False,
-        color="#171717",
-        fill=point_fill,
-        size=3,
-        stroke=0.8,
-    )
-
-signal_forecasts_plot = (
-    signal_forecasts_plot
-    + p9.scale_color_manual(values=prediction_colors, guide=None)
-    + p9.scale_fill_manual(values=prediction_colors, breaks=list(prediction_colors))
-    + p9.scale_shape_manual(
-        values={status: "D" for status in observation_fills},
-        breaks=list(observation_fills),
-    )
-    + p9.guides(
-        fill=p9.guide_legend(order=1),
-        shape=p9.guide_legend(
-            order=2, override_aes={"fill": list(observation_fills.values())}
-        ),
-    )
-    + p9.facet_wrap("~signal", ncol=1, scales="free_y")
-    + p9.scale_x_datetime(
-        breaks=pd.to_datetime(
-            [
-                "2026-03-22",
-                "2026-03-25",
-                "2026-03-28",
-                "2026-03-31",
-                "2026-04-04",
-                "2026-04-07",
-                "2026-04-11",
-            ]
-        ),
-        date_labels="%b\n%d",
-    )
-    + p9.labs(
-        x="Calendar date",
-        y="Value",
-        fill="",
-        shape="",
-        title="Posterior Predictive Observations Through April 11",
-    )
-    + theme_observation_dates
-    + p9.theme(
-        figure_size=(12, 9),
-        legend_position="top",
-        plot_title=p9.element_text(ha="left"),
-    )
-)
-
-signal_forecasts_plot
-```
-
-## Weekly log R(t) and the fitted and forecast signals
-
-We now plot the full fitted and forecast timelines together, using the same `results` DataTree.
-The `predictions` group contains both the weekly latent log R(t) and the generated observations, with dates attached to each variable.
-The `observed_data` group contains the supplied observations, and the DataTree attributes record the fitting and prediction endpoints.
-
-For the top panel, we select `log_rt_baseline_weekly`, the weekly latent log R(t) before infection feedback.
-We use its values directly on the log scale and summarize over `chain` and `draw`, as in the previous section.
-The other panels show hospital admissions, ED visits, and wastewater measurements on their respective observation dates.
-
-```{python}
-#| label: summarize-full-timelines
 
 labels = [
     "Weekly latent log R(t) (before infection feedback)",
@@ -1102,14 +982,18 @@ curves = pd.concat([log_rt_summary, curves], ignore_index=True).rename(
 )
 ```
 
-Posterior predictions generate replicated observations across the fitted and forecast periods using the fitted posterior.
-The signal ribbons show uncertainty in those generated observations, including observation noise; the log R(t) ribbon describes uncertainty in the latent process.
-All ribbons show central 90% intervals, and the curves show medians.
+Variables with `quantity="posterior_predictive"` contain replicated observations across the fitted and forecast periods, generated using the fitted posterior.
+Their intervals show uncertainty in those generated observations, including observation noise.
+The log R(t) interval describes uncertainty in the latent process.
 
-We use blue for fitted dates and red for forecasts, with a red vertical line at the last observation date, March 30.
-Small points show the observations, with open points for incompletely reported ED counts.
-As above, the ED predictions represent fully reported counts.
-Hospital totals are plotted at their week-ending dates, including the first forecast week, March 29--April 4, which spans fitted and future days.
+Hospital predictions represent complete weekly totals, plotted at their Saturday week-ending dates.
+ED predictions represent fully reported daily counts.
+Wastewater predictions are log concentrations at supplied sample dates during fitting and daily dates during forecasting.
+The fitted timeline ends March 30; the first hospital forecast covers March 29--April 4, spanning fitted and future days.
+
+In the figure, curves show medians and ribbons show central 90% intervals.
+Blue indicates fitted dates and red indicates forecasts, with a red vertical line at March 30, the last observation date.
+Points show the supplied observations, with open points marking incompletely reported ED counts.
 Lines connect the dated summaries for display.
 
 ```{python}

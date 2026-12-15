@@ -1,4 +1,4 @@
-"""Generate the fictional January–March 2026 modeldata tutorial snapshot.
+"""Generate the fictional January–March 2026 modeldata tutorial data.
 
 Run ``python -m pyrenew.datasets.datagen_modeldata`` from the repository root.
 The three signals share a prescribed infection curve; no model fitting is used.
@@ -16,7 +16,7 @@ from numpy.typing import NDArray
 
 OUTPUT_DIR = Path(__file__).parent / "modeldata_example"
 START = date(2026, 1, 1)
-AS_OF = date(2026, 3, 31)
+SIMULATION_END = date(2026, 3, 31)
 ED_CUTOFF = date(2026, 3, 30)
 HOSPITAL_END = date(2026, 3, 28)
 FIRST_WEEK_START = date(2025, 12, 28)
@@ -115,7 +115,7 @@ def generate_modeldata_example(
     simulation_start = FIRST_WEEK_START - timedelta(days=history_days)
     dates = [
         simulation_start + timedelta(days=i)
-        for i in range((AS_OF - simulation_start).days + 1)
+        for i in range((SIMULATION_END - simulation_start).days + 1)
     ]
     time = np.array([(day - START).days for day in dates], dtype=float)
     infections = np.full(len(dates), INFECTION_BASELINE)
@@ -163,7 +163,6 @@ def generate_modeldata_example(
             pl.lit(JURISDICTION).alias("state_abb"),
             pl.lit(DISEASE).alias("disease"),
             "value",
-            pl.lit(AS_OF).alias("as_of"),
         )
     )
     n_weeks = ((HOSPITAL_END - FIRST_WEEK_START).days + 1) // 7
@@ -176,7 +175,6 @@ def generate_modeldata_example(
             "hospital_admissions": daily_hospital[: n_weeks * 7]
             .reshape(n_weeks, 7)
             .sum(axis=1),
-            "as_of": [AS_OF] * n_weeks,
         }
     )
     sample_indices = [(day - FIRST_WEEK_START).days for day in SAMPLE_DATES]
@@ -190,15 +188,13 @@ def generate_modeldata_example(
                 + rng.normal(0.0, WASTEWATER_LOG_SD, len(SAMPLE_DATES))
             ),
             "pcr_target_units": ["copies/mL"] * len(SAMPLE_DATES),
-            "as_of": [AS_OF] * len(SAMPLE_DATES),
         }
     )
     metadata = {
         "description": "Fictional data for the observation dates tutorial; not surveillance estimates.",
         "seed": seed,
-        "as_of": AS_OF.isoformat(),
         "display_start": START.isoformat(),
-        "display_end": AS_OF.isoformat(),
+        "display_end": SIMULATION_END.isoformat(),
         "observation_start": FIRST_WEEK_START.isoformat(),
         "population": POPULATION,
         "jurisdiction": JURISDICTION,

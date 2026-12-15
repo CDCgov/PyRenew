@@ -40,7 +40,7 @@ def test_generate_observations_with_known_draws(
     settings = {
         "START": date(2026, 1, 4),
         "FIRST_WEEK_START": date(2026, 1, 4),
-        "AS_OF": date(2026, 1, 19),
+        "SIMULATION_END": date(2026, 1, 19),
         "ED_CUTOFF": date(2026, 1, 17),
         "HOSPITAL_END": date(2026, 1, 17),
         "SAMPLE_DATES": [date(2026, 1, 4), date(2026, 1, 12), date(2026, 1, 19)],
@@ -111,7 +111,6 @@ def test_generate_observations_with_known_draws(
     ed = pl.read_csv(tmp_path / "daily_ed_visits.csv", try_parse_dates=True)
     assert ed["date"].to_list() == [date(2026, 1, day) for day in range(4, 18)]
     assert ed["value"].to_list() == [100] * 11 + [90, 70, 40]
-    assert ed["as_of"].unique().to_list() == [date(2026, 1, 19)]
 
     hospital = pl.read_csv(
         tmp_path / "weekly_hospital_admissions.csv", try_parse_dates=True

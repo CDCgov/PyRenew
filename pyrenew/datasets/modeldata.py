@@ -1,4 +1,4 @@
-"""Load the fictional three-signal snapshot used in the modeldata tutorial."""
+"""Load the fictional three-signal data used in the modeldata tutorial."""
 
 import json
 from importlib.resources import files
@@ -14,10 +14,10 @@ def load_modeldata_example() -> dict[str, pl.DataFrame]:
     -------
     dict[str, pl.DataFrame]
         Tables keyed by ``hospital``, ``ed``, and ``wastewater``, with
-        dates parsed as Polars dates. The March 31, 2026 snapshot contains weekly
+        dates parsed as Polars dates. The example contains weekly
         hospital counts through March 28, daily ED counts through March 30, and
         irregular wastewater samples through March 27. Observation tables retain
-        their feed column names and include an ``as_of`` date. Wastewater values
+        their feed column names. Wastewater values
         are concentrations in copies/mL; take their natural log when preparing
         inputs for the tutorial's measurement process. See
         ``load_modeldata_example_metadata()`` for the reporting cutoff and PMFs.
@@ -36,14 +36,14 @@ def load_modeldata_example() -> dict[str, pl.DataFrame]:
 
 
 def load_modeldata_example_metadata() -> dict[str, Any]:
-    """Load the example's snapshot dates, population, and simulation parameters.
+    """Load the example's dates, population, and simulation parameters.
 
     Returns
     -------
     dict[str, Any]
         Metadata with ISO date strings and the parameters used to generate the
-        tables. ``ed.reporting_cutoff_date`` is March 30, 2026; the snapshot's
-        ``as_of`` date is March 31. Only ED counts have a reporting-delay PMF.
+        tables. ``ed.reporting_cutoff_date`` is March 30, 2026. Only ED counts
+        have a reporting-delay PMF.
         These are illustrative parameters, not surveillance estimates.
     """
     path = files("pyrenew.datasets") / "modeldata_example" / "metadata.json"

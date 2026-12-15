@@ -1,6 +1,6 @@
 # Synthetic observation data for 3 signals
 
-Fictional observations for a population of 1,000,000, in a snapshot retrieved on March 31, 2026.
+Fictional observations for a population of 1,000,000, covering January–March 2026.
 The fictional jurisdiction is `XX`, and the disease label is `covid`.
 The observation columns resemble surveillance feeds, but are not exact copies of a CDC schema.
 
@@ -13,12 +13,11 @@ The three observation tables have different coverage:
   | `daily_ed_visits.csv`            |   89 | January 1–March 30                         | Daily counts, with incomplete reporting for recent days |
   | `wastewater.csv`                 |   21 | Irregular sample dates, January 5–March 27 | Concentration in copies/mL                              |
 
-`metadata.json` records the seed, snapshot and display dates, population, PMFs, rates, and noise parameters.
-The snapshot was retrieved on March 31, recorded as `as_of=2026-03-31` in each observation table.
-To apply a reporting-delay distribution, we may need to anchor reporting ages to a different date, so we also supply a `reporting_cutoff_date`.
+`metadata.json` records the seed, display dates, population, PMFs, rates, and noise parameters.
+To apply a reporting-delay distribution to ED counts, we supply a `reporting_cutoff_date` that determines reporting ages.
 In this example, the ED `reporting_cutoff_date` is March 30 and is stored in `metadata.json`.
 There is no reporting cutoff for hospitalizations or wastewater.
-Hospital counts include the latest complete Sunday–Saturday week before the Tuesday, March 31 snapshot, ending March 28.
+Hospital counts cover complete Sunday–Saturday weeks through March 28.
 The example assumes those hospital counts are available; it does not simulate a publication schedule.
 The wastewater endpoint is an illustrative availability choice.
 
@@ -39,9 +38,9 @@ The loader returns Polars tables with parsed dates.
 Counts remain integers.
 The columns are:
 
-- Hospital: `weekendingdate`, `jurisdiction`, `hospital_admissions`, `as_of`.
-- ED visits: `date`, `state_abb`, `disease`, `value`, `as_of`.
-- Wastewater: `sample_collect_date`, `wwtp_name`, `lab_id`, `pcr_target_avg_conc`, `pcr_target_units`, `as_of`.
+- Hospital: `weekendingdate`, `jurisdiction`, `hospital_admissions`.
+- ED visits: `date`, `state_abb`, `disease`, `value`.
+- Wastewater: `sample_collect_date`, `wwtp_name`, `lab_id`, `pcr_target_avg_conc`, `pcr_target_units`.
 
 For a configured model with observation names `hospital`, `ed`, and `wastewater`, create inputs as follows:
 
@@ -68,10 +67,9 @@ populations = SubpopulationData(metadata["subpopulations"])
 data = prepare_model_data(model, observations, subpopulations=populations)
 ```
 
-The files contain one jurisdiction, disease, and snapshot, so no filtering is needed for this example.
-When using a feed containing multiple jurisdictions or snapshots, select the desired rows first.
-Use the event, week-ending, or sample date as the observation date; do not pass `as_of` as that date.
-The ED `reporting_cutoff_date` comes from the separate metadata, not directly from the `as_of` column.
+The files contain one jurisdiction and disease, so no filtering is needed for this example.
+Use the event, week-ending, or sample date as the observation date.
+The ED `reporting_cutoff_date` comes from the metadata.
 The wastewater units are `copies/mL`, and `.log()` converts those concentrations to the natural-log scale expected by this model.
 
 Configure the model's hospital calendar as Sunday–Saturday and its ED `right_truncation_rv` with `metadata["ed"]["reporting_delay_pmf"]`.
@@ -80,7 +78,6 @@ Its sole sensor is `example_lab`.
 
 These observations establish a training window of December 28–March 30, containing 93 days before initialization history is added.
 The first hospital week establishes the earlier start.
-The as-of date does not extend the training endpoint to March 31.
 
 ## How the data are generated
 
@@ -89,13 +86,13 @@ It is not a fitted or sampled renewal model.
 The first wave peaks in February; the second begins rising in March.
 Each signal is a delayed transformation of that same curve, with the parameters in the metadata.
 
-![Prescribed synthetic infections: a baseline of 700 plus waves peaking on February 7 and April 16, with the March 31 snapshot marked.](infection_waves.svg)
+![Prescribed synthetic infections: a baseline of 700 plus waves peaking on February 7 and April 16, shown through April 30.](infection_waves.svg)
 
 The plot shows the prescribed infection trajectory used to generate the observations.
 The total is the baseline of 700 infections per day plus both wave contributions.
 The first wave has amplitude 2,200 and width 17 days; the second has amplitude 1,500 and width 18 days.
 For each wave, the generator computes `amplitude * exp(-0.5 * ((day - center) / width)**2)`.
-The second wave's rise overlaps the first wave's decline, producing the renewed rise near the snapshot date.
+The second wave's rise overlaps the first wave's decline, producing the renewed rise in late March.
 The shaded period extends the same formula through April 30 to show the second peak; it is an illustration of the synthetic input, not a fitted forecast.
 
 Hospital daily expected counts are delayed infections multiplied by an ascertainment rate.
@@ -122,7 +119,6 @@ These synthetic parameters emphasize the pattern for illustration; they were not
 Wastewater concentrations are calculated by convolving per-person infections with a shedding PMF and multiplying by genome copies per infection divided by wastewater volume per person per day.
 Add Normal noise on the natural-log scale at the 21 selected sample dates.
 Exponentiate the resulting measurements to store the feed values in copies/mL.
-Every supplied result is assumed available in the snapshot.
 There is no interpolation, reporting adjustment, or censoring.
 
 The generator includes enough earlier infections to compute every delayed value starting December 28.
