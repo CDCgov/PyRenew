@@ -93,7 +93,14 @@ def test_example_modeldata_preparation(
         ),
     }
     populations = SubpopulationData(metadata["subpopulations"])
-    data = prepare_model_data(model, observations, subpopulations=populations)
+    data = prepare_model_data(
+        model,
+        observations,
+        population_size=metadata["population"],
+        subpopulations=populations,
+    )
+    assert data.population_size == metadata["population"]
+    assert data.model_kwargs["population_size"] == metadata["population"]
     assert (data.training_start, data.training_end) == (
         date(2025, 12, 28),
         date(2026, 3, 30),
@@ -122,7 +129,12 @@ def test_example_modeldata_preparation(
         tables["ed"]["value"][:-2],
         reporting_cutoff_date="2026-03-30",
     )
-    omitted = prepare_model_data(model, observations, subpopulations=populations)
+    omitted = prepare_model_data(
+        model,
+        observations,
+        population_size=metadata["population"],
+        subpopulations=populations,
+    )
     assert omitted.training_end == date(2026, 3, 28)
     assert omitted.model_kwargs["ed"]["right_truncation_offset"] == 2
     observations["ed"] = ObservationData(
@@ -130,7 +142,12 @@ def test_example_modeldata_preparation(
         tables["ed"]["value"].to_list()[:-2] + [None, None],
         reporting_cutoff_date="2026-03-30",
     )
-    masked = prepare_model_data(model, observations, subpopulations=populations)
+    masked = prepare_model_data(
+        model,
+        observations,
+        population_size=metadata["population"],
+        subpopulations=populations,
+    )
     assert masked.training_end == data.training_end
     assert masked.aligned_observations["used_in_likelihood"].sum() == 13 + 87 + 21
 

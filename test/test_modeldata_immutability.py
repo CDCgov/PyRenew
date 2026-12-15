@@ -43,6 +43,7 @@ def test_observation_settings_are_retained(
                 ["2026-01-10"], [1], reporting_cutoff_date="2026-01-11"
             )
         },
+        population_size=1000,
     )
     first = data.for_output(end_date="2026-01-24")
     setattr(model.observations["counts"], setting, value)
@@ -66,16 +67,22 @@ def test_prepared_metadata_and_public_copies(
     data = prepare_model_data(
         modeldata_model_factory(),
         {"counts": ObservationData(["2026-01-04"], [1])},
+        population_size=1000,
     )
     output = data.for_output(end_date="2026-01-05")
     for prepared in (data, output):
         with pytest.raises(FrozenInstanceError):
             prepared.training_start = date(2000, 1, 1)
         with pytest.raises(FrozenInstanceError):
+            prepared.population_size = 2000
+        with pytest.raises(FrozenInstanceError):
             prepared.model_kwargs = {}
         arguments = prepared.model_kwargs
         arguments["counts"].clear()
         arguments["obs_start_date"] = date(2000, 1, 1)
+        arguments["population_size"] = 2000
+        assert prepared.population_size == 1000
+        assert prepared.model_kwargs["population_size"] == 1000
         assert "obs" in prepared.model_kwargs["counts"]
         assert prepared.model_kwargs["obs_start_date"] == date(2026, 1, 4)
         labels = prepared.sensor_labels
@@ -83,6 +90,9 @@ def test_prepared_metadata_and_public_copies(
         assert prepared.sensor_labels["counts"] == ()
         with pytest.raises(TypeError):
             prepared._model_kwargs["counts"]["obs"] = None
+    later_output = data.for_output(end_date="2026-01-06")
+    assert later_output.population_size == 1000
+    assert later_output.model_kwargs["population_size"] == 1000
     first = data.model_kwargs["counts"]["obs"]
     assert first is data.model_kwargs["counts"]["obs"]
     table = data.aligned_observations
@@ -108,6 +118,7 @@ def test_measurement_arguments_and_labels_are_isolated(
                 ["2026-01-04"], [-1.0], subpopulations=["A"], sensors=["Sensor"]
             )
         },
+        population_size=1000,
         subpopulations=SubpopulationData([("A", 0.4), ("B", 0.6)]),
     )
     first = data.for_output(end_date="2026-01-05")

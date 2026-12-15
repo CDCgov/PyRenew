@@ -2,6 +2,10 @@
 
 The `modeldata` submodule carries model execution dates into observation labels and prepared latent coordinates, so users do not need to reconstruct dates from array positions.
 
+Supply the finite, positive total population size once with `prepare_model_data(model, observations, population_size=population_size, ...)`.
+Both fitting and prediction receive it through `model_kwargs`; extending the prediction period retains the same population size.
+Sampler settings and random keys remain separate execution arguments.
+
 `ObservationData` and `SubpopulationData` are immutable inputs.
 Prepared `ModelData` and `ModelOutputData` metadata is also immutable: observation settings, dates, and labels retain their prepared values even if the configured model changes later.
 Prepare new data before fitting or predicting with a changed model.
@@ -50,7 +54,6 @@ output = data.for_output(end_date="2026-04-11")
 samples = model.posterior_predictive(
     rng_key=key,
     numpyro_predictive_args={"return_sites": output.return_sites},
-    population_size=population_size,
     **output.model_kwargs,
 )
 results = output.to_datatree(posterior=model.mcmc, predictions=samples)

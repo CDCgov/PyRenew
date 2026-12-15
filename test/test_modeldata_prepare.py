@@ -17,6 +17,39 @@ from pyrenew.modeldata import ObservationData, SubpopulationData, prepare_model_
 from test.test_helpers import count_process
 
 
+@pytest.mark.parametrize("population_size", [1, 10000, 1000.0, 1234.5])
+def test_population_size_retained(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+    population_size: float,
+) -> None:
+    """Retain positive population sizes without changing their value or type."""
+    data = prepare_model_data(
+        modeldata_model_factory(),
+        {"counts": ObservationData(["2026-01-04"], [1])},
+        population_size=population_size,
+    )
+    assert data.population_size == population_size
+    assert type(data.population_size) is type(population_size)
+    assert data.model_kwargs["population_size"] == population_size
+    assert type(data.model_kwargs["population_size"]) is type(population_size)
+
+
+@pytest.mark.parametrize("population_size", [0, -1, -0.5, np.nan, np.inf, -np.inf])
+def test_invalid_population_size(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+    population_size: float,
+) -> None:
+    """Reject nonpositive and nonfinite population sizes during preparation."""
+    with pytest.raises(
+        ValueError, match="population_size must be finite and greater than zero"
+    ):
+        prepare_model_data(
+            modeldata_model_factory(),
+            {"counts": ObservationData(["2026-01-04"], [1])},
+            population_size=population_size,
+        )
+
+
 @pytest.mark.parametrize(
     "subpop,irregular,weekly,obs,times,populations",
     [
@@ -65,6 +98,7 @@ def test_count_arrays(
                 days, [None, 7], subpopulations=["A", "B"] if subpop else None
             )
         },
+        population_size=1000,
         subpopulations=SubpopulationData([("B", 0.6), ("A", 0.4)]) if subpop else None,
     )
     args = data.model_kwargs["counts"]
@@ -96,10 +130,11 @@ def test_count_execution(
                 ["2026-01-10"], [7], subpopulations=["B"] if subpop else None
             )
         },
+        population_size=10000,
         subpopulations=SubpopulationData([("B", 0.6), ("A", 0.4)]) if subpop else None,
     )
     with numpyro.handlers.seed(rng_seed=1), numpyro.handlers.trace() as trace:
-        model.sample(population_size=10000, **data.model_kwargs)
+        model.sample(**data.model_kwargs)
     assert trace["counts_obs"]["is_observed"]
 
 
@@ -115,6 +150,7 @@ def test_supplied_periods_duplicates_and_invalid_rows(
                 ["2026-01-17", "2026-01-03", "2026-01-10"], [3, 1, 2]
             )
         },
+        population_size=1000,
     )
     assert data.training_start == date(2025, 12, 28)
     assert data.training_end == date(2026, 1, 17)
@@ -130,6 +166,7 @@ def test_supplied_periods_duplicates_and_invalid_rows(
             prepare_model_data(
                 model,
                 {"counts": ObservationData(dates, values)},
+                population_size=1000,
             )
 
 
@@ -144,20 +181,20 @@ def test_empty_and_reporting(
     model.observations["daily"] = daily
     observations = {"daily": ObservationData(["2026-01-05"], [2])}
     with pytest.raises(ValueError, match="reporting_cutoff_date"):
-        prepare_model_data(model, observations)
+        prepare_model_data(model, observations, population_size=1000)
     supplied = ObservationData([], [], reporting_cutoff_date="2026-01-07")
     observations["counts"] = supplied
-    data = prepare_model_data(model, observations)
+    data = prepare_model_data(model, observations, population_size=1000)
     assert data.model_kwargs["counts"]["obs"].shape == (0,)
     assert data.model_kwargs["counts"]["right_truncation_offset"] == 2
     assert data.training_start == data.training_end == date(2026, 1, 5)
     with numpyro.handlers.seed(rng_seed=1):
-        model.sample(population_size=1000, **data.model_kwargs)
+        model.sample(**data.model_kwargs)
     observations["counts"] = replace(supplied, reporting_cutoff_date="2026-01-04")
-    data = prepare_model_data(model, observations)
+    data = prepare_model_data(model, observations, population_size=1000)
     assert data.model_kwargs["counts"]["right_truncation_offset"] == -1
     with numpyro.handlers.seed(rng_seed=1):
-        model.sample(population_size=1000, **data.model_kwargs)
+        model.sample(**data.model_kwargs)
 
 
 @pytest.mark.parametrize("subpop", [False, True])
@@ -194,6 +231,7 @@ def test_signals_with_different_reporting_cutoffs(
                 reporting_cutoff_date="2026-01-08",
             ),
         },
+        population_size=1000,
         subpopulations=SubpopulationData([("A", 0.6), ("B", 0.4)]) if subpop else None,
     )
     assert data.training_end == date(2026, 1, 7)
@@ -207,7 +245,7 @@ def test_signals_with_different_reporting_cutoffs(
         "used_in_likelihood"
     ].to_list() == [True, True]
     with numpyro.handlers.seed(rng_seed=1), numpyro.handlers.trace() as trace:
-        model.sample(population_size=1000, **data.model_kwargs)
+        model.sample(**data.model_kwargs)
     np.testing.assert_array_equal(
         trace["counts_prop_already_reported"]["value"],
         [1, 1, 1, 1, 0.5, 0, 0],
@@ -235,7 +273,9 @@ def test_no_dated_rows(
     with pytest.raises(
         ValueError, match="dated observation row.*infer training bounds"
     ):
-        prepare_model_data(modeldata_model_factory(reporting=True), observations)
+        prepare_model_data(
+            modeldata_model_factory(reporting=True), observations, population_size=1000
+        )
 
 
 @pytest.mark.parametrize("weekly", [False, True])
@@ -250,6 +290,7 @@ def test_all_missing_counts(
     data = prepare_model_data(
         model,
         {"counts": ObservationData(["2026-01-17", "2026-01-10"], [None, np.nan])},
+        population_size=1000,
     )
     assert data.training_start == date(2026, 1, 4 if weekly else 10)
     assert data.training_end == date(2026, 1, 17)
@@ -259,7 +300,7 @@ def test_all_missing_counts(
     else:
         assert np.isnan(data.model_kwargs["counts"]["obs"]).all()
     with numpyro.handlers.seed(rng_seed=1):
-        model.sample(population_size=1000, **data.model_kwargs)
+        model.sample(**data.model_kwargs)
 
 
 @pytest.mark.parametrize("reverse", [False, True])
@@ -282,7 +323,7 @@ def test_shared_window_and_partial_week_prediction(
     if reverse:
         model.observations = dict(reversed(list(model.observations.items())))
         observations = dict(reversed(list(observations.items())))
-    data = prepare_model_data(model, observations)
+    data = prepare_model_data(model, observations, population_size=1000)
     assert data.training_start == date(2026, 1, 4)
     assert data.training_end == date(2026, 1, 14)
     assert data.daily_dates[0] == date(2026, 1, 1)
@@ -298,7 +339,9 @@ def test_shared_window_and_partial_week_prediction(
     assert counts["period_start"].to_list() == [date(2026, 1, 4), date(2026, 1, 11)]
     assert counts["period_end"].to_list() == [date(2026, 1, 10), date(2026, 1, 17)]
     assert request.output_rows.filter(pl.col("observation") == "monday").height == 2
-    model.validate_data(**request.model_kwargs)
+    validation_kwargs = request.model_kwargs
+    validation_kwargs.pop("population_size")
+    model.validate_data(**validation_kwargs)
 
 
 def test_missing_boundary_values_preserve_coverage(
@@ -313,12 +356,13 @@ def test_missing_boundary_values_preserve_coverage(
                 ["2026-03-31", "2026-02-01", "2026-01-01"], [None, 7, np.nan]
             )
         },
+        population_size=1000,
     )
     assert data.training_start == date(2026, 1, 1)
     assert data.training_end == date(2026, 3, 31)
     assert data.aligned_observations["used_in_likelihood"].sum() == 1
     filtered = prepare_model_data(
-        model, {"counts": ObservationData(["2026-02-01"], [7])}
+        model, {"counts": ObservationData(["2026-02-01"], [7])}, population_size=1000
     )
     assert filtered.training_start == filtered.training_end == date(2026, 2, 1)
 
@@ -334,6 +378,7 @@ def test_count_precision(
             prepare_model_data(
                 model,
                 {"counts": ObservationData(["2026-01-04"], [value])},
+                population_size=1000,
             )
 
 
@@ -349,6 +394,7 @@ def test_duplicate_after_population_resolution(
                     ["2026-01-04"] * 2, [1, None], subpopulations=[None, "A"]
                 )
             },
+            population_size=1000,
             subpopulations=SubpopulationData([("A", 1.0)]),
         )
 
@@ -365,6 +411,7 @@ def test_measurement_fitting(modeldata_measurement_model: MultiSignalModel) -> N
     data = prepare_model_data(
         model,
         {"measure": supplied},
+        population_size=1000,
         subpopulations=SubpopulationData([("A", 0.4), ("B", 0.6)]),
     )
     args = data.model_kwargs["measure"]
@@ -376,7 +423,7 @@ def test_measurement_fitting(modeldata_measurement_model: MultiSignalModel) -> N
     np.testing.assert_array_equal(args["sensor_indices"], [0, 2, 2])
     np.testing.assert_allclose(args["obs"], [-0.9, -0.8, -1.1])
     with numpyro.handlers.seed(rng_seed=4), numpyro.handlers.trace() as trace:
-        model.sample(population_size=1000, **data.model_kwargs)
+        model.sample(**data.model_kwargs)
     assert trace["measure_obs"]["value"].shape == (3,)
     assert (
         data.aligned_observations.filter(pl.col("observation") == "measure").height == 4
@@ -385,6 +432,7 @@ def test_measurement_fitting(modeldata_measurement_model: MultiSignalModel) -> N
     empty = prepare_model_data(
         model,
         {"measure": supplied},
+        population_size=1000,
         subpopulations=data.subpopulations,
     )
     assert empty.model_kwargs["measure"]["obs"].shape == (0,)
@@ -392,7 +440,7 @@ def test_measurement_fitting(modeldata_measurement_model: MultiSignalModel) -> N
     assert empty.training_start == data.training_start
     assert empty.training_end == data.training_end
     with numpyro.handlers.seed(rng_seed=4):
-        model.sample(population_size=1000, **empty.model_kwargs)
+        model.sample(**empty.model_kwargs)
 
 
 def test_measurement_errors(modeldata_measurement_model: MultiSignalModel) -> None:
@@ -408,6 +456,7 @@ def test_measurement_errors(modeldata_measurement_model: MultiSignalModel) -> No
             prepare_model_data(
                 model,
                 observations,
+                population_size=1000,
                 subpopulations=populations,
             )
     with (
@@ -417,6 +466,7 @@ def test_measurement_errors(modeldata_measurement_model: MultiSignalModel) -> No
         prepare_model_data(
             model,
             {"measure": ObservationData(["2026-01-04"], [1e100], sensors=["S"])},
+            population_size=1000,
             subpopulations=populations,
         )
 
@@ -441,6 +491,7 @@ def test_weekly_calendar_boundaries(
     prepared = prepare_model_data(
         model,
         {"counts": ObservationData(dates, [3, 4])},
+        population_size=1000,
     )
     assert prepared.training_start == date.fromisoformat(start)
     assert prepared.training_end == date.fromisoformat(end)
@@ -482,6 +533,7 @@ def test_measurement_duplicates_and_required_labels(
             prepare_model_data(
                 model,
                 {"measure": supplied},
+                population_size=1000,
                 subpopulations=populations,
             )
 
@@ -494,9 +546,10 @@ def test_dense_likelihood_mask(
     data = prepare_model_data(
         model,
         {"counts": ObservationData(["2026-01-04", "2026-01-05"], [0, None])},
+        population_size=1000,
     )
     with numpyro.handlers.seed(rng_seed=5), numpyro.handlers.trace() as trace:
-        model.sample(population_size=1000, **data.model_kwargs)
+        model.sample(**data.model_kwargs)
     site = trace["counts_obs"]
     likelihood = np.asarray(site["fn"].log_prob(site["value"]))
     assert likelihood[3] < 0
@@ -512,6 +565,7 @@ def test_unknown_process_and_unneeded_cutoff(
         prepare_model_data(
             model,
             {"absent": ObservationData([], [])},
+            population_size=1000,
         )
     with pytest.raises(ValueError, match="requires reporting adjustment"):
         prepare_model_data(
@@ -521,6 +575,7 @@ def test_unknown_process_and_unneeded_cutoff(
                     ["2026-01-04"], [1], reporting_cutoff_date="2026-01-05"
                 )
             },
+            population_size=1000,
         )
 
 
@@ -531,15 +586,17 @@ def test_invalid_preparation_input_types(
     model = modeldata_model_factory()
     observations = {"counts": ObservationData(["2026-01-04"], [1])}
     with pytest.raises(TypeError, match="Expected a MultiSignalModel"):
-        prepare_model_data(None, observations)
+        prepare_model_data(None, observations, population_size=1000)
     with pytest.raises(TypeError, match="observation mapping"):
-        prepare_model_data(model, [])
+        prepare_model_data(model, [], population_size=1000)
     with pytest.raises(TypeError, match="subpopulations must be SubpopulationData"):
-        prepare_model_data(model, observations, subpopulations=[("A", 1.0)])
+        prepare_model_data(
+            model, observations, population_size=1000, subpopulations=[("A", 1.0)]
+        )
     with pytest.raises(
         TypeError, match="Observation 'counts': expected ObservationData"
     ):
-        prepare_model_data(model, {"counts": [1]})
+        prepare_model_data(model, {"counts": [1]}, population_size=1000)
 
 
 def test_incompatible_population_descriptions(
@@ -550,13 +607,16 @@ def test_incompatible_population_descriptions(
     with pytest.raises(
         ValueError, match="Subpopulation latent models require SubpopulationData"
     ):
-        prepare_model_data(modeldata_model_factory(subpop=True), observations)
+        prepare_model_data(
+            modeldata_model_factory(subpop=True), observations, population_size=1000
+        )
     with pytest.raises(
         ValueError, match="PopulationInfections requires one subpopulation"
     ):
         prepare_model_data(
             modeldata_model_factory(),
             observations,
+            population_size=1000,
             subpopulations=SubpopulationData([("A", 0.4), ("B", 0.6)]),
         )
 
@@ -571,7 +631,11 @@ def test_unsupported_observation_process(
         NotImplementedError,
         match="Observation 'unsupported': unsupported observation process",
     ):
-        prepare_model_data(model, {"counts": ObservationData(["2026-01-04"], [1])})
+        prepare_model_data(
+            model,
+            {"counts": ObservationData(["2026-01-04"], [1])},
+            population_size=1000,
+        )
 
 
 @pytest.mark.parametrize("subpop", [False, True])
@@ -587,6 +651,7 @@ def test_population_counts_reject_subpopulation_labels(
         prepare_model_data(
             model,
             {"counts": ObservationData(["2026-01-04"], [1], subpopulations=["A"])},
+            population_size=1000,
             subpopulations=SubpopulationData([("A", 0.4), ("B", 0.6)])
             if subpop
             else None,
@@ -603,6 +668,7 @@ def test_counts_reject_sensor_labels(
         prepare_model_data(
             modeldata_model_factory(),
             {"counts": ObservationData(["2026-01-04"], [None], sensors=["S"])},
+            population_size=1000,
         )
 
 
@@ -618,4 +684,5 @@ def test_count_overflow(
         prepare_model_data(
             modeldata_model_factory(),
             {"counts": ObservationData(["2026-01-04"], [10**1000])},
+            population_size=1000,
         )

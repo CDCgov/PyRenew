@@ -54,6 +54,7 @@ def test_daily_reporting_availability(
     data = prepare_model_data(
         model,
         {"counts": supplied},
+        population_size=1000,
         subpopulations=SubpopulationData([("A", 0.6), ("B", 0.4)]) if subpop else None,
     )
     selected = np.asarray(available)
@@ -107,6 +108,7 @@ def test_weekly_reporting_availability(
                 reporting_cutoff_date="2026-01-07",
             )
         },
+        population_size=1000,
         subpopulations=SubpopulationData([("A", 0.6), ("B", 0.4)]) if subpop else None,
     )
     args = data.model_kwargs["counts"]
@@ -158,6 +160,7 @@ def test_estimated_reporting_pmf_is_not_sampled(
                 reporting_cutoff_date="2026-01-05",
             )
         },
+        population_size=1000,
     )
     np.testing.assert_array_equal(
         data.model_kwargs["counts"]["obs"],
@@ -208,6 +211,7 @@ def test_reporting_exclusion_likelihood_and_gradients(
                     reporting_cutoff_date="2026-01-06",
                 )
             },
+            population_size=1000,
             subpopulations=SubpopulationData([("A", 0.6), ("B", 0.4)])
             if subpop
             else None,

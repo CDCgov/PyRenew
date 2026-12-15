@@ -44,7 +44,9 @@ def test_multichain_thinned_conversion(
         "counts"
     )
     data = prepare_model_data(
-        model, {"counts": ObservationData(["2026-01-08", "2026-01-16"], [1, 2])}
+        model,
+        {"counts": ObservationData(["2026-01-08", "2026-01-16"], [1, 2])},
+        population_size=1000,
     )
     model.run(
         num_warmup=20,
@@ -56,14 +58,12 @@ def test_multichain_thinned_conversion(
             "chain_method": "sequential",
             "progress_bar": False,
         },
-        population_size=1000,
         **data.model_kwargs,
     )
     output = data.for_output(end_date="2026-01-25")
     samples = model.posterior_predictive(
         rng_key=jax.random.key(20),
         numpyro_predictive_args={"return_sites": output.return_sites},
-        population_size=1000,
         **output.model_kwargs,
     )
     executions = []

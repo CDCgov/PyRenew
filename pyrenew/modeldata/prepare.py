@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
@@ -464,7 +465,9 @@ class ModelData:
     Lets users inspect how observations match the model's dates and subpopulations.
 
     Obtain this object with ``prepare_model_data()``. Unpack ``model_kwargs`` into
-    ``model.run()``, supplying ``population_size`` and sampler settings separately.
+    ``model.run()``, supplying sampler settings and random keys separately.
+    ``population_size`` is the total population used for fitting and prediction
+    and is included in ``model_kwargs``.
     See ``prepare_model_data()`` for ``training_start`` and ``training_end``.
     ``daily_dates`` also includes initialization history. ``aligned_observations``
     shows model positions and likelihood flags; regular count grids include
@@ -477,6 +480,7 @@ class ModelData:
     """
 
     _model_kwargs: Mapping[str, object] = field(repr=False)
+    population_size: float
     training_start: date
     training_end: date
     daily_dates: tuple[date, ...]
@@ -496,9 +500,13 @@ class ModelData:
         Returns
         -------
         dict[str, object]
-            Fresh model and per-observation argument dictionaries.
+            Fresh model and per-observation argument dictionaries, including
+            the total population size.
         """
-        return _copy_model_kwargs(self._model_kwargs)
+        return {
+            **_copy_model_kwargs(self._model_kwargs),
+            "population_size": self.population_size,
+        }
 
     @property
     def sensor_labels(self) -> dict[str, tuple[str, ...]]:
@@ -538,7 +546,8 @@ class ModelData:
         -------
         ModelOutputData
             Independent predictive arguments, return sites, labeled targets, and
-            fitted and output coordinates. This method does not sample the model.
+            fitted and output coordinates. Population size is retained from
+            fitting. This method does not sample the model.
         """
         from pyrenew.modeldata.output import _prepare_output
 
@@ -551,9 +560,10 @@ def prepare_model_data(
     model: MultiSignalModel,
     observations: Mapping[str, ObservationData],
     *,
+    population_size: float,
     subpopulations: SubpopulationData | None = None,
 ) -> ModelData:
-    """Prepare dated observations for fitting a builder-created ``MultiSignalModel``.
+    """Prepare dated observations and population size for fitting a ``MultiSignalModel``.
 
     Parameters
     ----------
@@ -564,6 +574,10 @@ def prepare_model_data(
         ``ObservationData`` objects keyed by configured process name. Missing count
         processes are unobserved; measurements require rows establishing sensors.
         Invalid rows and duplicates raise errors.
+    population_size
+        Finite, positive total population size, retained for fitting and prediction.
+        Integer and fractional values are accepted. Subpopulation sizes are
+        determined by the fractions in ``subpopulations``.
     subpopulations
         Ordered population partition. Required for subpopulation latent models;
         optional with one entry for ``PopulationInfections``.
@@ -572,12 +586,14 @@ def prepare_model_data(
     -------
     ModelData
         Arguments for ``model.run()``, inferred training bounds, and aligned
-        observations. Population size and sampler settings remain caller arguments.
+        observations, including the total population size. Supply sampler settings
+        and random keys separately.
 
     Raises
     ------
     ValueError
-        If no dated rows are supplied, or observation data fails validation.
+        If population size is not finite and positive, no dated rows are supplied,
+        or observation data fails validation.
 
     Notes
     -----
@@ -606,6 +622,8 @@ def prepare_model_data(
     """
     if not isinstance(model, MultiSignalModel) or not isinstance(observations, Mapping):
         raise TypeError("Expected a MultiSignalModel and observation mapping")
+    if not math.isfinite(population_size) or population_size <= 0:
+        raise ValueError("population_size must be finite and greater than zero")
     if subpopulations is not None and not isinstance(subpopulations, SubpopulationData):
         raise TypeError("subpopulations must be SubpopulationData")
     if not isinstance(model.latent, PopulationInfections) and subpopulations is None:
@@ -798,6 +816,7 @@ def prepare_model_data(
         observed_values[site] = values
     return ModelData(
         _model_kwargs=_freeze_model_kwargs(kwargs),
+        population_size=population_size,
         training_start=start,
         training_end=end,
         daily_dates=daily,

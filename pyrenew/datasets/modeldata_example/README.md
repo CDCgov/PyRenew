@@ -64,7 +64,12 @@ observations = {
     ),
 }
 populations = SubpopulationData(metadata["subpopulations"])
-data = prepare_model_data(model, observations, subpopulations=populations)
+data = prepare_model_data(
+    model,
+    observations,
+    population_size=metadata["population"],
+    subpopulations=populations,
+)
 ```
 
 The files contain one jurisdiction and disease, so no filtering is needed for this example.

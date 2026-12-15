@@ -17,6 +17,28 @@ from pyrenew.modeldata import (
 )
 
 
+@pytest.mark.parametrize("population_size", [1000, 1234.5])
+def test_output_population_size(
+    modeldata_model_factory: Callable[..., MultiSignalModel],
+    population_size: float,
+) -> None:
+    """Default and extended predictions retain the fitting population size."""
+    data = prepare_model_data(
+        modeldata_model_factory(),
+        {"counts": ObservationData(["2026-01-04"], [1])},
+        population_size=population_size,
+    )
+    for output in (
+        data.for_output(),
+        data.for_output(end_date=None),
+        data.for_output(end_date="2026-01-11"),
+    ):
+        assert output.population_size == population_size
+        assert type(output.population_size) is type(population_size)
+        assert output.model_kwargs["population_size"] == population_size
+        assert type(output.model_kwargs["population_size"]) is type(population_size)
+
+
 @pytest.mark.parametrize(
     "end_date,error,message",
     [(123, TypeError, "unsupported date"), ("2026-02-30", ValueError, "invalid date")],
@@ -29,7 +51,9 @@ def test_invalid_prediction_end_dates(
 ) -> None:
     """Invalid prediction dates retain their error type and identify end_date."""
     data = prepare_model_data(
-        modeldata_model_factory(), {"counts": ObservationData(["2026-01-04"], [1])}
+        modeldata_model_factory(),
+        {"counts": ObservationData(["2026-01-04"], [1])},
+        population_size=1000,
     )
     with pytest.raises(error, match=f"end_date: {message}"):
         data.for_output(end_date=end_date)
@@ -51,6 +75,7 @@ def test_count_requests(
                 ["2026-01-10"], [None], subpopulations=["A"] if subpop else None
             )
         },
+        population_size=1000,
         subpopulations=SubpopulationData([("B", 0.6), ("A", 0.4)]) if subpop else None,
     )
     request = data.for_output(end_date="2026-01-24")
@@ -64,7 +89,9 @@ def test_count_requests(
     assert ends == [date(2026, 1, 10)] + [
         date(2026, 1, day) for day in [17, 24] for _ in range(2 if subpop else 1)
     ]
-    model.validate_data(**request.model_kwargs)
+    validation_kwargs = request.model_kwargs
+    validation_kwargs.pop("population_size")
+    model.validate_data(**validation_kwargs)
     if irregular:
         np.testing.assert_array_equal(
             request.model_kwargs["counts"]["period_end_times"],
@@ -111,6 +138,7 @@ def test_prediction_disables_reporting_adjustment(
                 reporting_cutoff_date="2026-01-03",
             )
         },
+        population_size=1000,
         subpopulations=SubpopulationData([("A", 0.6), ("B", 0.4)]) if subpop else None,
     )
     assert data.model_kwargs["counts"]["right_truncation_offset"] == -7
@@ -120,9 +148,11 @@ def test_prediction_disables_reporting_adjustment(
     request = data.for_output(end_date="2026-01-17")
     assert request.model_kwargs["counts"]["right_truncation_offset"] is None
     assert request.model_kwargs["counts"]["obs"] is None
-    model.validate_data(**request.model_kwargs)
+    validation_kwargs = request.model_kwargs
+    validation_kwargs.pop("population_size")
+    model.validate_data(**validation_kwargs)
     with numpyro.handlers.seed(rng_seed=1), numpyro.handlers.trace() as trace:
-        model.sample(population_size=1000, **request.model_kwargs)
+        model.sample(**request.model_kwargs)
     assert "counts_prop_already_reported" not in trace
     latent_site = "latent_infections_by_subpop" if subpop else "latent_infections"
     expected = 0.1 * np.asarray(trace[latent_site]["value"])
@@ -146,6 +176,7 @@ def test_request_snapshots_and_reporting(
     data = prepare_model_data(
         model,
         {"counts": supplied},
+        population_size=1000,
     )
     first = data.for_output(end_date="2026-01-06")
     assert first.model_kwargs["counts"]["right_truncation_offset"] is None
@@ -174,6 +205,7 @@ def test_measurement_requests(
                 sensors=["Shared", "New", "Shared"],
             )
         },
+        population_size=1000,
         subpopulations=SubpopulationData([("A", 0.4), ("B", 0.6)]),
     )
     request = data.for_output(end_date="2026-01-06")
@@ -183,7 +215,9 @@ def test_measurement_requests(
     np.testing.assert_array_equal(args["sensor_indices"], [0, 1, 1, 0, 1, 1])
     assert args["obs"] is None and args["n_sensors"] == 2
     assert request.sensor_labels["measure"] == ("New", "Shared")
-    model.validate_data(**request.model_kwargs)
+    validation_kwargs = request.model_kwargs
+    validation_kwargs.pop("population_size")
+    model.validate_data(**validation_kwargs)
     assert (
         request.output_rows.filter(
             (pl.col("observation") == "measure")

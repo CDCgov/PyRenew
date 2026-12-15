@@ -67,6 +67,7 @@ def test_count_conversion(
                 subpopulations=["A", "B"] if subpop else None,
             )
         },
+        population_size=1000,
         subpopulations=SubpopulationData([("B", 0.6), ("A", 0.4)], name="Region")
         if subpop
         else None,
@@ -157,6 +158,7 @@ def test_measurement_rows(
                 sensors=["Shared", "New", "Shared"],
             )
         },
+        population_size=1000,
         subpopulations=SubpopulationData([("A", 0.4), ("B", 0.6)]),
     )
     output = data.for_output(end_date="2026-01-06")
@@ -202,6 +204,7 @@ def test_reporting_exclusions_and_validity(
                 reporting_cutoff_date="2026-01-04",
             )
         },
+        population_size=1000,
     )
     output = data.for_output(end_date="2026-01-07")
     assert output._fitted_site_coordinates["counts_obs"].event_shape == (1,)
@@ -231,7 +234,9 @@ def test_subsets_empty_and_shape_errors(
 ) -> None:
     """Validate known shapes while allowing empty events, extra sites, and no predictions."""
     data = prepare_model_data(
-        modeldata_model_factory(), {"counts": ObservationData(["2026-01-04"], [1])}
+        modeldata_model_factory(),
+        {"counts": ObservationData(["2026-01-04"], [1])},
+        population_size=1000,
     )
     output = data.for_output(end_date="2026-01-06")
     posterior = posterior_factory()
@@ -265,7 +270,9 @@ def test_initialization_and_conflicting_coordinates(
 ):
     """Omit initialization trajectories by default and reject conflicting shared labels."""
     model = modeldata_model_factory()
-    data = prepare_model_data(model, {"counts": ObservationData(["2026-01-04"], [1])})
+    data = prepare_model_data(
+        model, {"counts": ObservationData(["2026-01-04"], [1])}, population_size=1000
+    )
     output = data.for_output()
     init_site = f"{model.latent.name}::I0_init"
     posterior = posterior_factory(
@@ -336,6 +343,7 @@ def test_result_array_ownership(
     data = prepare_model_data(
         modeldata_model_factory(weekly=weekly),
         {"counts": ObservationData(["2026-01-10"], [1])},
+        population_size=1000,
     )
     output = data.for_output(end_date="2026-01-17")
     fitted = np.ones((2, 3, len(data.daily_dates)))
@@ -380,7 +388,9 @@ def test_jax_results_can_be_copied_for_editing(
 ) -> None:
     """An explicit deep copy makes converted JAX samples independently editable."""
     data = prepare_model_data(
-        modeldata_model_factory(), {"counts": ObservationData(["2026-01-04"], [1])}
+        modeldata_model_factory(),
+        {"counts": ObservationData(["2026-01-04"], [1])},
+        population_size=1000,
     )
     values = jnp.ones((2, 3, len(data.daily_dates)))
     result = data.for_output().to_datatree(
@@ -400,7 +410,9 @@ def test_sampler_statistics(
 ) -> None:
     """Retained diagnostics keep sample axes and ArviZ's names and signs."""
     output = prepare_model_data(
-        modeldata_model_factory(), {"counts": ObservationData(["2026-01-04"], [1])}
+        modeldata_model_factory(),
+        {"counts": ObservationData(["2026-01-04"], [1])},
+        population_size=1000,
     ).for_output()
     posterior = posterior_factory()
     posterior.sampler._max_tree_depth = max_depth
@@ -441,7 +453,9 @@ def test_missing_and_mismatched_statistics(
 ) -> None:
     """Empty diagnostics retain sample axes; incompatible diagnostics are rejected."""
     output = prepare_model_data(
-        modeldata_model_factory(), {"counts": ObservationData(["2026-01-04"], [1])}
+        modeldata_model_factory(),
+        {"counts": ObservationData(["2026-01-04"], [1])},
+        population_size=1000,
     ).for_output()
     posterior = posterior_factory()
     posterior.get_extra_fields.return_value = {}
@@ -473,7 +487,9 @@ def test_initialization_validity_and_empty_rows(
         aggregation="daily",
         irregular=True,
     )
-    data = prepare_model_data(model, {"counts": ObservationData(["2026-01-04"], [1])})
+    data = prepare_model_data(
+        model, {"counts": ObservationData(["2026-01-04"], [1])}, population_size=1000
+    )
     output = data.for_output()
     result = output.to_datatree(
         posterior=posterior_factory(),

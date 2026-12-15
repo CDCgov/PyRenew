@@ -57,11 +57,16 @@ class ModelOutputData:
     Created by ``ModelData.for_output()`` to describe requested outputs before
     sampling. Fitting dates remain fixed; output dates extend through the requested
     endpoint. The object holds preparation information and contains no samples.
+    ``population_size`` retains the total population used for fitting and is
+    included in ``model_kwargs``. Unpack these arguments into
+    ``model.posterior_predictive()``, supplying random keys and predictive settings
+    separately.
     Metadata is immutable; argument and label dictionaries and output tables
     are returned as independent editable copies with shared immutable arrays.
     """
 
     _model_kwargs: Mapping[str, object] = field(repr=False)
+    population_size: float
     return_sites: tuple[str, ...]
     training_start: date
     training_end: date
@@ -82,9 +87,13 @@ class ModelOutputData:
         Returns
         -------
         dict[str, object]
-            Fresh model and per-observation argument dictionaries.
+            Fresh model and per-observation argument dictionaries, including
+            the total population size.
         """
-        return _copy_model_kwargs(self._model_kwargs)
+        return {
+            **_copy_model_kwargs(self._model_kwargs),
+            "population_size": self.population_size,
+        }
 
     @property
     def sensor_labels(self) -> dict[str, tuple[str, ...]]:
@@ -275,6 +284,7 @@ def _prepare_output(data: ModelData, end_date: DateInput) -> ModelOutputData:
     }
     return ModelOutputData(
         _model_kwargs=_freeze_model_kwargs(kwargs),
+        population_size=data.population_size,
         return_sites=tuple(
             dict.fromkeys(
                 (

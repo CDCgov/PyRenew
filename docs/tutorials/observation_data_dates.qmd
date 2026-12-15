@@ -95,13 +95,13 @@ The workflow begins with a configured model and a dictionary of `ObservationData
 data = prepare_model_data(
     model,
     observations,
+    population_size=metadata["population"],
     subpopulations=subpopulations,
 )
 model.run(
     num_warmup=500,
     num_samples=500,
     rng_key=random.key(42),
-    population_size=metadata["population"],
     **data.model_kwargs,
 )
 ```
@@ -121,13 +121,14 @@ interval = infections.quantile([0.05, 0.5, 0.95], dim=("chain", "draw"))
 The results also contain the original observations in `observed_data` and available MCMC diagnostics in sample_stats, which we can use during model development to assess the fit and investigate sampling problems.
 
 Once data has been prepared and the model fitted, `data.for_output()` creates a `ModelOutputData` object with the inputs needed to forecast future observations and latent quantities, such as infections, through the requested date.
+`data.for_output()` prepares both the model inputs and the outputs to request. `prediction.model_kwargs` contains the inputs needed to generate predictions through the requested date.
+`pyrenew.modeldata` automatically prepares `prediction.return_sites` with the model outputs it manages. Pass it through `numpyro_predictive_args` as shown; you do not need to select outputs yourself.
 
 ```python
 prediction = data.for_output(end_date="2026-04-11")
 predictive_samples = model.posterior_predictive(
     rng_key=random.key(43),
     numpyro_predictive_args={"return_sites": prediction.return_sites},
-    population_size=metadata["population"],
     **prediction.model_kwargs,
 )
 ```
@@ -527,6 +528,7 @@ The model defines how each signal relates to infections, including its observati
 data = prepare_model_data(
     model,
     observations,
+    population_size=metadata["population"],
     subpopulations=subpopulations,
 )
 ```
@@ -819,7 +821,6 @@ model.run(
     num_samples=500,
     rng_key=random.key(42),
     mcmc_args={"num_chains": 4, "progress_bar": False},
-    population_size=metadata["population"],
     **data.model_kwargs,
 )
 ```
@@ -897,7 +898,6 @@ Reporting adjustment is disabled for prediction, so the ED outputs represent ful
 predictive_samples = model.posterior_predictive(
     rng_key=random.key(43),
     numpyro_predictive_args={"return_sites": prediction.return_sites},
-    population_size=metadata["population"],
     **prediction.model_kwargs,
 )
 ```

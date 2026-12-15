@@ -80,13 +80,13 @@ def test_fit_with_unavailable_reports(
                 reporting_cutoff_date="2026-01-06",
             )
         },
+        population_size=1000,
     )
     model.run(
         num_warmup=20,
         num_samples=10,
         rng_key=jax.random.key(42),
         mcmc_args={"progress_bar": False},
-        population_size=1000,
         **data.model_kwargs,
     )
     for gradient in jax.tree.leaves(model.mcmc.last_state.z_grad):
@@ -95,7 +95,6 @@ def test_fit_with_unavailable_reports(
     samples = model.posterior_predictive(
         rng_key=jax.random.key(43),
         numpyro_predictive_args={"return_sites": request.return_sites},
-        population_size=1000,
         **request.model_kwargs,
     )
     result = request.to_datatree(posterior=model.mcmc, predictions=samples)
@@ -107,13 +106,13 @@ def test_fit_with_unavailable_reports(
     assert result["predictions"]["date"].values[-1] == np.datetime64("2026-01-09")
 
 
-def hospital_ed() -> tuple[MultiSignalModel, ModelData, int, date]:
+def hospital_ed() -> tuple[MultiSignalModel, ModelData, date]:
     """Build and prepare the hospital ed example.
 
     Returns
     -------
-    tuple[MultiSignalModel, ModelData, int, date]
-        Model, prepared data, population size, and forecast endpoint.
+    tuple[MultiSignalModel, ModelData, date]
+        Model, prepared data, and forecast endpoint.
     """
     builder = latent_builder(
         PopulationInfections,
@@ -167,18 +166,19 @@ def hospital_ed() -> tuple[MultiSignalModel, ModelData, int, date]:
     model_data = prepare_model_data(
         model,
         observations,
+        population_size=population_size,
     )
 
-    return model, model_data, population_size, forecast_end
+    return model, model_data, forecast_end
 
 
-def mobility_counts() -> tuple[MultiSignalModel, ModelData, int, date]:
+def mobility_counts() -> tuple[MultiSignalModel, ModelData, date]:
     """Build and prepare the mobility counts example.
 
     Returns
     -------
-    tuple[MultiSignalModel, ModelData, int, date]
-        Model, prepared data, population size, and forecast endpoint.
+    tuple[MultiSignalModel, ModelData, date]
+        Model, prepared data, and forecast endpoint.
     """
     subpopulations = SubpopulationData(
         [("region_1", 0.3), ("region_2", 0.5), ("region_3", 0.2)]
@@ -221,10 +221,11 @@ def mobility_counts() -> tuple[MultiSignalModel, ModelData, int, date]:
     model_data = prepare_model_data(
         model,
         observations,
+        population_size=population_size,
         subpopulations=subpopulations,
     )
 
-    return model, model_data, population_size, forecast_end
+    return model, model_data, forecast_end
 
 
 @pytest.mark.parametrize(
@@ -232,19 +233,18 @@ def mobility_counts() -> tuple[MultiSignalModel, ModelData, int, date]:
     [(hospital_ed, 14, 28), (mobility_counts, 56, 70)],
 )
 def test_count_fit_predict(
-    build: Callable[[], tuple[MultiSignalModel, ModelData, int, date]],
+    build: Callable[[], tuple[MultiSignalModel, ModelData, date]],
     fit_days: int,
     predict_days: int,
 ) -> None:
     """Fit, extend latent paths, and compare labeled output with predictive arrays."""
-    model, data, population_size, end = build()
+    model, data, end = build()
     assert data.model_kwargs["n_days_post_init"] == fit_days
     model.run(
         num_warmup=20,
         num_samples=20,
         rng_key=jax.random.key(42),
         mcmc_args={"progress_bar": False},
-        population_size=population_size,
         **data.model_kwargs,
     )
     request = data.for_output(end_date=end)
@@ -255,7 +255,6 @@ def test_count_fit_predict(
     samples = model.posterior_predictive(
         rng_key=jax.random.key(43),
         numpyro_predictive_args={"return_sites": request.return_sites + extra},
-        population_size=population_size,
         **request.model_kwargs,
     )
     result = request.to_datatree(posterior=model.mcmc, predictions=samples)
@@ -307,7 +306,7 @@ def test_count_fit_predict(
             rtol=1e-5,
         )
         with numpyro.handlers.seed(rng_seed=1), numpyro.handlers.trace() as trace:
-            model.sample(population_size=population_size, **data.model_kwargs)
+            model.sample(**data.model_kwargs)
         hospital_prop = np.ones(n_training)
         hospital_prop[-2:] = [0.8, 0.6]
         ed_prop = np.ones(n_training)
@@ -342,13 +341,13 @@ def test_count_fit_predict(
             )
 
 
-def hospital_wastewater() -> tuple[MultiSignalModel, ModelData, int, date]:
+def hospital_wastewater() -> tuple[MultiSignalModel, ModelData, date]:
     """Build and prepare the hospital and wastewater example.
 
     Returns
     -------
-    tuple[MultiSignalModel, ModelData, int, date]
-        Model, prepared data, population size, and forecast endpoint.
+    tuple[MultiSignalModel, ModelData, date]
+        Model, prepared data, and forecast endpoint.
     """
 
     subpopulations = SubpopulationData(
@@ -420,15 +419,16 @@ def hospital_wastewater() -> tuple[MultiSignalModel, ModelData, int, date]:
     model_data = prepare_model_data(
         model,
         observations,
+        population_size=population_size,
         subpopulations=subpopulations,
     )
 
-    return model, model_data, population_size, forecast_end
+    return model, model_data, forecast_end
 
 
 def test_measurement_fit_predict() -> None:
     """Extend the hospital/wastewater fit with fixed sensor meanings and labels."""
-    model, data, population_size, end = hospital_wastewater()
+    model, data, end = hospital_wastewater()
     args = data.model_kwargs["wastewater"]
     np.testing.assert_allclose(args["obs"], [-0.8, -0.6, -1.1, -0.4])
     np.testing.assert_array_equal(args["times"], [4, 4, 5, 7])
@@ -439,7 +439,6 @@ def test_measurement_fit_predict() -> None:
         num_samples=20,
         rng_key=jax.random.key(42),
         mcmc_args={"progress_bar": False},
-        population_size=population_size,
         **data.model_kwargs,
     )
     request = data.for_output(end_date=end)
@@ -448,7 +447,6 @@ def test_measurement_fit_predict() -> None:
         numpyro_predictive_args={
             "return_sites": request.return_sites + ("latent_infections_by_subpop",)
         },
-        population_size=population_size,
         **request.model_kwargs,
     )
     result = request.to_datatree(posterior=model.mcmc, predictions=samples)

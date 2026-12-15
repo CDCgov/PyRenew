@@ -96,7 +96,7 @@ def _sample(model: MultiSignalModel, kwargs: dict[str, object]) -> dict[str, NDA
         Trace values indexed by their recorded site names.
     """
     with numpyro.handlers.seed(rng_seed=14), numpyro.handlers.trace() as trace:
-        model.sample(population_size=10000, **kwargs)
+        model.sample(**kwargs)
     return {name: np.asarray(site["value"]) for name, site in trace.items()}
 
 
@@ -136,6 +136,7 @@ def test_coordinates_match_execution(
     data = prepare_model_data(
         model,
         {"counts": ObservationData(["2026-01-08", "2026-01-16"], [1, 2])},
+        population_size=10000,
         subpopulations=populations,
     )
     prediction = data.for_output(end_date="2026-01-25")
@@ -246,7 +247,9 @@ def test_nested_weekly_stepwise_alignment(parameterization: Parameterization) ->
         "weekly_counts", DeterministicVariable("weekly_rate", 0.1), aggregation="weekly"
     )
     data = prepare_model_data(
-        model, {"counts": ObservationData(["2026-01-08", "2026-01-16"], [1, 2])}
+        model,
+        {"counts": ObservationData(["2026-01-08", "2026-01-16"], [1, 2])},
+        population_size=10000,
     )
     request = data.for_output(end_date="2026-01-25")
     for coordinates, kwargs, daily in (
@@ -293,6 +296,7 @@ def test_coordinate_retention(
     data = prepare_model_data(
         model,
         {"counts": ObservationData(["2026-01-08"], [1])},
+        population_size=10000,
         subpopulations=SubpopulationData([("Only", 1.0)]) if named else None,
     )
     original = dict(data._site_coordinates)
@@ -341,6 +345,7 @@ def test_weekly_likelihood_masks(
                 reporting_cutoff_date="2026-01-10",
             )
         },
+        population_size=10000,
         subpopulations=SubpopulationData([("B", 0.6), ("A", 0.4)]),
     )
     weekly = data._site_coordinates["counts_predicted"].observation
