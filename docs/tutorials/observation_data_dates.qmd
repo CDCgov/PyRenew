@@ -1,5 +1,5 @@
 ---
-title: Observation Dates and the Model Timeline
+title: Using MultiSignalModels with Observation Data
 format:
   gfm:
     code-fold: true
@@ -86,7 +86,7 @@ For fitting, we supply the available observations and their dates.
 For prediction, we specify how far the model timeline should extend.
 This tutorial shows how to prepare inputs and work with dated outputs when observation data have different frequencies, cover different periods, and include incompletely reported counts.
 
-## Workflow
+## Workflow:  from observations to forecasts
 
 The workflow begins with a configured model and a dictionary of `ObservationData` objects, one for each observation source.
 `prepare_model_data()` returns the `ModelData` object whose inputs we pass to the model for fitting:
@@ -121,8 +121,10 @@ interval = infections.quantile([0.05, 0.5, 0.95], dim=("chain", "draw"))
 The results also contain the original observations in `observed_data` and available MCMC diagnostics in sample_stats, which we can use during model development to assess the fit and investigate sampling problems.
 
 Once data has been prepared and the model fitted, `data.for_output()` creates a `ModelOutputData` object with the inputs needed to forecast future observations and latent quantities, such as infections, through the requested date.
-`data.for_output()` prepares both the model inputs and the outputs to request. `prediction.model_kwargs` contains the inputs needed to generate predictions through the requested date.
-`pyrenew.modeldata` automatically prepares `prediction.return_sites` with the model outputs it manages. Pass it through `numpyro_predictive_args` as shown; you do not need to select outputs yourself.
+`data.for_output()` prepares both the model inputs and the outputs to request.
+`prediction.model_kwargs` contains the inputs needed to generate predictions through the requested date.
+`pyrenew.modeldata` automatically prepares `prediction.return_sites` with the model outputs it manages.
+Pass it through `numpyro_predictive_args` as shown; you do not need to select outputs yourself.
 
 ```python
 prediction = data.for_output(end_date="2026-04-11")
@@ -168,9 +170,8 @@ Preparing these data involves two tasks:
 
 - *Construct a shared model timeline.* `pyrenew.modeldata` uses the supplied observation dates and periods to construct a timeline covering all three signals, accounting for their different frequencies and date coverage.
 
-- *Account for incomplete reporting where needed.* Based on our knowledge of each signal's data feed, we configure reporting-delay adjustment only for observation processes whose recent counts may be incomplete.
-  The observation process specifies a reporting-delay distribution, which the model uses to adjust expected counts for incomplete reporting.
-  Its corresponding `ObservationData` object supplies a `reporting_cutoff_date`, which determines how much time each observation has had to be reported and thus its expected completeness.
+- *Account for incomplete reporting where needed.* If a count observation processes requires a reporting-delay adjustment, the model's observation process is specified with a reporting delay distribution and its corresponding `ObservationData` object must supply a `reporting_cutoff_date`.
+  The `reporting_cutoff_date` anchors the delay distribution on the shared model timeline.
   This adjustment is described in detail in the tutorial on [right-truncation for count data](right_truncation.md).
 
 The loaders return Polars data frames with dates already parsed.
