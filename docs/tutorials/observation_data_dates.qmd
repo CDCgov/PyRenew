@@ -108,7 +108,7 @@ model.run(
 
 We can then examine the model fit.
 Calling `data.for_output()` prepares the output dates and labels; `to_datatree()` applies them to the fitted samples and returns an [ArviZ DataTree](https://arviz-devs.github.io/EABM/Chapters/DataTree.html) results for analysis.
-Note that to_datatree() attaches dates and labels to stored samples; it does not run the model again.
+Note that `to_datatree()` attaches dates and labels to stored samples; it does not run the model again.
 
 ```python
 output = data.for_output()
