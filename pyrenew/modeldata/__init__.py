@@ -15,6 +15,7 @@ inspecting targets or using prepared arguments with lower-level sampling methods
 """
 
 from pyrenew.modeldata.predict import PredictionData
+
 from pyrenew.modeldata.prepare import ModelData, prepare_model_data
 from pyrenew.modeldata.read import (
     read_observations_from_file,

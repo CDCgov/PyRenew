@@ -18,6 +18,7 @@ from pyrenew.modeldata.coordinates import _CoordinateValues, _SiteCoordinates
 
 if TYPE_CHECKING:
     from pyrenew.modeldata.predict import PredictionData
+
     from pyrenew.modeldata.prepare import ModelData
 
 
