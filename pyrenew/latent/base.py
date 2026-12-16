@@ -16,7 +16,7 @@ from pyrenew.latent.infection_functions import (
     compute_infections_from_rt,
     compute_infections_from_rt_with_feedback,
 )
-from pyrenew.latent.temporal_processes import TemporalProcess
+from pyrenew.latent.temporal_processes import TemporalProcess, _TemporalOutput
 from pyrenew.metaclass import RandomVariable
 
 
@@ -251,6 +251,23 @@ class BaseLatentInfectionProcess(RandomVariable):
                 f"{n_initialization_points}"
             )
         self.n_initialization_points = n_initialization_points
+
+    def _time_outputs(self, *, first_day_dow: int) -> tuple[_TemporalOutput, ...]:
+        """Describe the dated outputs produced by this infection model.
+
+        Returns
+        -------
+        tuple[_TemporalOutput, ...]
+            Aggregate per-capita infections on the full history.
+        """
+        return (
+            _TemporalOutput(
+                f"{self.name}::infections_aggregate",
+                "history",
+                None,
+                description="Aggregate infections per person per day.",
+            ),
+        )
 
     def default_subpop_fractions(self) -> ArrayLike | None:
         """

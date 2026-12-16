@@ -14,6 +14,52 @@ from numpy.testing import assert_array_equal
 import pyrenew.time as ptime
 
 
+@pytest.mark.parametrize(
+    "start",
+    [dt.date(2026, 1, 1), dt.datetime(2026, 1, 1, 15), np.datetime64("2026-01-01")],
+)
+def test_history_start(start: dt.date | dt.datetime | np.datetime64) -> None:
+    """Initialization dates cross year boundaries for all accepted date inputs."""
+    assert ptime._history_start(start, 3) == dt.date(2025, 12, 29)
+
+
+@pytest.mark.parametrize(
+    "n_timepoints,period_size,leading_days,expected",
+    [
+        (1, 7, 4, (-4, 1)),
+        (3, 7, 4, (-4, 1)),
+        (4, 7, 4, (-4, 2)),
+        (14, 7, 0, (0, 2)),
+        (9, 4, 0, (0, 3)),
+        (18, 14, 4, (-4, 2)),
+    ],
+)
+def test_temporal_period_calendar(
+    n_timepoints: int, period_size: int, leading_days: int, expected: tuple[int, int]
+) -> None:
+    """Temporal periods include partial boundaries and add a period at the next day."""
+    assert (
+        ptime._temporal_period_calendar(
+            n_timepoints, period_size=period_size, leading_days=leading_days
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    "n_timepoints,period_size,leading_days",
+    [(0, 7, 0), (1, 0, 0), (1, 7, -1), (1, 7, 7)],
+)
+def test_temporal_period_calendar_invalid(
+    n_timepoints: int, period_size: int, leading_days: int
+) -> None:
+    """Reject empty timelines, nonpositive periods, and offsets outside a period."""
+    with pytest.raises(ValueError):
+        ptime._temporal_period_calendar(
+            n_timepoints, period_size=period_size, leading_days=leading_days
+        )
+
+
 def test_convert_date_with_datetime():
     """Test convert_date with datetime.datetime input."""
     dt_in = dt.datetime(2025, 1, 18, 15, 30)
