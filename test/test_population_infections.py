@@ -559,3 +559,24 @@ class TestPopulationValidateAndPrepareI0:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.parametrize("fractions", [[0.5, 0.5], [1.0, 0.0], [0.5]])
+def test_model_validates_single_population(
+    population_infections: PopulationInfections, fractions: list[float]
+) -> None:
+    """Reject invalid single-population fractions before starting inference."""
+    from pyrenew.model import MultiSignalModel
+
+    model = MultiSignalModel(population_infections, {})
+    with pytest.raises(ValueError):
+        model.validate_data(n_days_post_init=3, subpop_fractions=fractions)
+
+
+def test_single_population_fraction_tolerance(
+    population_infections: PopulationInfections,
+) -> None:
+    """Preserve the existing near-one fraction tolerance."""
+    assert (
+        population_infections._parse_and_validate_fractions([1.0000001]).n_subpops == 1
+    )

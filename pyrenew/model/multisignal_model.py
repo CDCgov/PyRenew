@@ -7,6 +7,8 @@ Combines a latent infection process with multiple observation processes.
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
 import numpy as np
@@ -19,7 +21,14 @@ from pyrenew.ascertainment.context import ascertainment_context
 from pyrenew.latent.base import BaseLatentInfectionProcess
 from pyrenew.metaclass import Model
 from pyrenew.observation.base import BaseObservationProcess
-from pyrenew.time import convert_date
+from pyrenew.time import _history_start, convert_date
+
+if TYPE_CHECKING:
+    from jax import Array
+    from xarray import DataTree
+
+    from pyrenew.modeldata.prepare import ModelData
+    from pyrenew.modeldata.types import DateInput
 
 
 class MultiSignalModel(Model):
@@ -32,7 +41,10 @@ class MultiSignalModel(Model):
 
     Built via PyrenewBuilder to ensure n_initialization_points is computed
     correctly from all components. Can also be constructed manually for
-    advanced use cases.
+    advanced use cases. After fitting with dated ``ModelData``, examine the fit
+    with ``to_datatree(data)`` or generate labeled predictions with
+    ``predict(data, rng_key=key, ...)``. Both methods require retained samples
+    and the preparation used for the current fit.
 
     Parameters
     ----------
@@ -95,6 +107,151 @@ class MultiSignalModel(Model):
         self.validate()
 
     _SUPPORTED_RESOLUTIONS = {"aggregate", "subpop", "subpop_per_capita"}
+
+    def to_datatree(
+        self,
+        data: ModelData,
+        *,
+        posterior_sites: Sequence[str] | None = None,
+        include_initialization: bool = False,
+    ) -> DataTree:
+        """Return selected fitted samples, diagnostics, and original observations.
+
+        Parameters
+        ----------
+        data
+            The ``ModelData`` used for the current fit. Matching shapes are
+            checked, but the identity of the fitting data is not verified.
+        posterior_sites
+            Exact NumPyro site names to export. None includes all available
+            sites; an empty sequence retains only chain and draw coordinates
+            in the posterior group. Diagnostics and observations remain included.
+        include_initialization
+            Include initialization history and initialization-only trajectories.
+            False omits initialization-only sites even when explicitly requested.
+
+        Returns
+        -------
+        xarray.DataTree
+            ``posterior``, ``sample_stats``, and ``observed_data``, labeled with
+            fitting dates and populations. No model execution is performed.
+
+        Raises
+        ------
+        ValueError
+            If no retained fit exists, a requested site is absent, or sample
+            shapes or coordinates disagree with the preparation.
+        TypeError
+            If site selection is not a sequence of strings.
+
+        Notes
+        -----
+        Changes to the model's statistical configuration require preparing
+        matching data and fitting again. Selection avoids converting and labeling
+        unwanted arrays; it does not change fitting or retained MCMC samples.
+        Exported arrays may share memory with stored samples and may be read-only.
+        Use ``results.copy(deep=True)`` before editing values independently.
+        """
+        from pyrenew.modeldata.arviz import _require_posterior, _to_datatree
+
+        posterior, samples, sample_shape = _require_posterior(self.mcmc)
+        return _to_datatree(
+            data,
+            posterior=posterior,
+            retained_samples=(samples, sample_shape),
+            posterior_sites=posterior_sites,
+            include_initialization=include_initialization,
+        )
+
+    def predict(
+        self,
+        data: ModelData,
+        *,
+        rng_key: Array,
+        end_date: DateInput | None = None,
+        posterior_sites: Sequence[str] | None = None,
+        prediction_sites: Sequence[str] | None = None,
+        include_initialization: bool = False,
+    ) -> DataTree:
+        """Generate predictions and return selected results with dates and populations.
+
+        Parameters
+        ----------
+        data
+            The ``ModelData`` used for the current fit. Matching shapes are
+            checked, but the identity of the fitting data is not verified.
+        rng_key
+            JAX random key for posterior predictive sampling.
+        end_date
+            Inclusive prediction endpoint, on or after the fitting endpoint.
+            None uses the fitting endpoint. Predictions cover the fitting period
+            and extend through this date on each observation's calendar.
+        posterior_sites
+            Exact fitted NumPyro site names to export. None includes all sites;
+            an empty sequence retains only posterior chain and draw coordinates.
+        prediction_sites
+            Exact predictive NumPyro site names to export. None includes all
+            generated sites; an empty sequence retains only prediction chain and
+            draw coordinates. Sampling still runs with all prepared return sites.
+        include_initialization
+            Include initialization history and available initialization-only
+            trajectories. Explicit site selections do not override False.
+
+        Returns
+        -------
+        xarray.DataTree
+            ``posterior``, ``sample_stats``, ``observed_data``, and ``predictions``.
+            Fitted samples retain fitting dates; predictions have their own dates
+            and a ``prediction_end`` attribute. Reporting adjustment is disabled
+            for prediction. Original observations and diagnostics remain included.
+
+        Raises
+        ------
+        ValueError
+            If no retained fit exists, the endpoint precedes fitting, a requested
+            site is absent, or selected sample shapes or coordinates disagree.
+            Prediction-site availability is checked after sampling.
+        TypeError
+            If site selection is not a sequence of strings or the date has an
+            unsupported type.
+
+        Notes
+        -----
+        Changes to the model's statistical configuration require preparing
+        matching data and fitting again. Site selections only affect conversion;
+        they do not reduce fitting or predictive sampling work. Fitted samples
+        remain intact, including when prediction or conversion fails.
+        Exported arrays may share memory with stored samples and may be read-only.
+        Use ``results.copy(deep=True)`` before editing values independently.
+        Inspect targets before sampling with ``data.prepare_prediction()``.
+        """
+        from pyrenew.modeldata.arviz import (
+            _require_posterior,
+            _to_datatree,
+            _validate_selection,
+        )
+
+        posterior, fitted_samples, sample_shape = _require_posterior(self.mcmc)
+        posterior_sites = _validate_selection(
+            posterior_sites, fitted_samples, "posterior"
+        )
+        prediction_sites = _validate_selection(prediction_sites, None, "prediction")
+        prediction = data.prepare_prediction(end_date=end_date)
+        samples = self.posterior_predictive(
+            rng_key=rng_key,
+            numpyro_predictive_args={"return_sites": prediction.return_sites},
+            **prediction.model_kwargs,
+        )
+        return _to_datatree(
+            data,
+            posterior=posterior,
+            retained_samples=(fitted_samples, sample_shape),
+            prediction=prediction,
+            predictions=samples,
+            posterior_sites=posterior_sites,
+            prediction_sites=prediction_sites,
+            include_initialization=include_initialization,
+        )
 
     def validate(self) -> None:
         """
@@ -208,7 +365,7 @@ class MultiSignalModel(Model):
         if obs_start_date is None:
             return None
         n_init = self.latent.n_initialization_points
-        return (convert_date(obs_start_date).weekday() - n_init) % 7
+        return _history_start(obs_start_date, n_init).weekday()
 
     def _check_obs_start_date(
         self,

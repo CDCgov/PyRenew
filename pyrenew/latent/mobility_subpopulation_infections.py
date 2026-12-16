@@ -14,7 +14,7 @@ from pyrenew.latent.infection_functions import (
     compute_infections_from_rt_with_mobility,
 )
 from pyrenew.latent.subpopulation_infections import BaseSubpopulationInfections
-from pyrenew.latent.temporal_processes import TemporalProcess
+from pyrenew.latent.temporal_processes import TemporalProcess, _TemporalOutput
 from pyrenew.metaclass import RandomVariable
 
 
@@ -179,6 +179,24 @@ class MobilitySubpopulationInfections(BaseSubpopulationInfections):
         self._validate_mobility_matrix(jnp.asarray(mobility_matrix_rv.value))
         self.mobility_matrix_rv = mobility_matrix_rv
         self.susceptible_depletion = susceptible_depletion
+
+    def _time_outputs(self, *, first_day_dow: int) -> tuple[_TemporalOutput, ...]:
+        """Describe the dated outputs produced by this infection model.
+
+        Returns
+        -------
+        tuple[_TemporalOutput, ...]
+            Subpopulation outputs and susceptibility on the full history.
+        """
+        return (
+            *super()._time_outputs(first_day_dow=first_day_dow),
+            _TemporalOutput(
+                f"{self.name}::susceptible_fraction",
+                "history",
+                "subpopulation",
+                description="Susceptible fraction within each subpopulation; dimensionless.",
+            ),
+        )
 
     @staticmethod
     def _validate_mobility_matrix(matrix: ArrayLike) -> None:

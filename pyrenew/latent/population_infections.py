@@ -19,7 +19,11 @@ from pyrenew.latent.base import (
     _compute_renewal,
     _validate_feedback_options,
 )
-from pyrenew.latent.temporal_processes import TemporalProcess
+from pyrenew.latent.temporal_processes import (
+    TemporalProcess,
+    _period_outputs,
+    _TemporalOutput,
+)
 from pyrenew.math import r_approx_from_R
 from pyrenew.metaclass import RandomVariable
 from pyrenew.time import validate_dow
@@ -135,6 +139,43 @@ class PopulationInfections(BaseLatentInfectionProcess):
         self.infection_feedback_strength_rv = infection_feedback_strength_rv
         self.infection_feedback_pmf_rv = infection_feedback_pmf_rv
 
+    def _time_outputs(self, *, first_day_dow: int) -> tuple[_TemporalOutput, ...]:
+        """Describe the dated outputs produced by this infection model.
+
+        Returns
+        -------
+        tuple[_TemporalOutput, ...]
+            Infection history, initialization, and daily and period Rt outputs.
+        """
+        return (
+            *super()._time_outputs(first_day_dow=first_day_dow),
+            _TemporalOutput(
+                f"{self.name}::I0_init",
+                "initialization",
+                None,
+                description="Initialization infections per person per day.",
+            ),
+            *(
+                _TemporalOutput(
+                    f"{self.name}::{site}",
+                    "rt_dates",
+                    "single_process",
+                    description=(
+                        "Log reproduction number; dimensionless."
+                        if site.startswith("log_")
+                        else "Reproduction number; dimensionless."
+                    ),
+                )
+                for site in ("log_rt_single", "rt_single", "rt_single_adjusted")
+            ),
+            *_period_outputs(
+                self.single_rt_process,
+                name_prefix="log_rt_single",
+                population_dimension="single_process",
+                first_day_dow=first_day_dow,
+            ),
+        )
+
     def default_subpop_fractions(self) -> ArrayLike:
         """
         Return default population fractions for a single-population model.
@@ -145,6 +186,27 @@ class PopulationInfections(BaseLatentInfectionProcess):
             ``jnp.array([1.0])``
         """
         return jnp.array([1.0])
+
+    def _parse_and_validate_fractions(
+        self,
+        subpop_fractions: ArrayLike | None = None,
+    ) -> PopulationStructure:
+        """Validate a single population with fraction one, defaulting to [1.0].
+
+        Returns
+        -------
+        PopulationStructure
+            Validated single-population structure.
+        """
+        pop = super()._parse_and_validate_fractions(subpop_fractions)
+        frac_check = jnp.isclose(pop.fractions[0], 1.0, atol=1e-6)
+        if pop.n_subpops != 1 or (not_jax_tracer(frac_check) and not frac_check):
+            raise ValueError(
+                "PopulationInfections requires exactly one subpopulation "
+                "with fraction [1.0]"
+            )
+
+        return pop
 
     def _validate_and_prepare_I0(
         self,
@@ -259,12 +321,6 @@ class PopulationInfections(BaseLatentInfectionProcess):
         pop = self._parse_and_validate_fractions(
             subpop_fractions=subpop_fractions,
         )
-        frac_check = jnp.isclose(pop.fractions[0], 1.0, atol=1e-6)
-        if pop.n_subpops != 1 or (not_jax_tracer(frac_check) and not frac_check):
-            raise ValueError(
-                "PopulationInfections requires exactly one subpopulation "
-                "with fraction [1.0]"
-            )
 
         n_total_days = self.n_initialization_points + n_days_post_init
 

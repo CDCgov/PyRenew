@@ -17,6 +17,7 @@ from numpyro.util import not_jax_tracer
 
 from pyrenew.ascertainment.context import get_ascertainment_value
 from pyrenew.latent import TemporalProcess
+from pyrenew.latent.temporal_processes import _period_outputs, _TemporalOutput
 from pyrenew.metaclass import RandomVariable
 
 
@@ -236,6 +237,46 @@ class AscertainmentModel(metaclass=ABCMeta):
             ascertainment_name=self.name,
             signal_name=signal_name,
         )
+
+    def _time_outputs(self, *, first_day_dow: int) -> tuple[_TemporalOutput, ...]:
+        """Describe scalar rates and trajectories on the full infection calendar.
+
+        Returns
+        -------
+        tuple[_TemporalOutput, ...]
+            Baseline probabilities, final rates, and any coarse logit deviations.
+        """
+        outputs = []
+        for signal in self.signals:
+            process = self.temporal_processes.get(signal)
+            outputs.append(
+                _TemporalOutput(
+                    f"{self.name}_baseline_{signal}",
+                    None,
+                    None,
+                    description="Baseline ascertainment probability; dimensionless.",
+                )
+            )
+            outputs.append(
+                _TemporalOutput(
+                    f"{self.name}_{signal}",
+                    "history" if process is not None else None,
+                    None,
+                    description="Ascertainment probability; dimensionless.",
+                )
+            )
+            if process is not None:
+                outputs.extend(
+                    _period_outputs(
+                        process,
+                        name_prefix=f"{self.name}_{signal}",
+                        population_dimension="single_process",
+                        first_day_dow=first_day_dow,
+                        time_range="history",
+                        description="Raw deviation from baseline logit ascertainment; dimensionless.",
+                    )
+                )
+        return tuple(outputs)
 
     def requires_calendar_anchor(self) -> bool:
         """Return whether any temporal process requires a calendar anchor.

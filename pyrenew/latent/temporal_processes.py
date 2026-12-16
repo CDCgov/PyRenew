@@ -66,6 +66,7 @@ used interchangeably in hierarchical infection models.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
 from typing import Literal, Protocol, runtime_checkable
 
 import jax
@@ -81,10 +82,43 @@ from pyrenew.metaclass import RandomVariable
 from pyrenew.process import ARProcess, DifferencedProcess
 from pyrenew.process.randomwalk import RandomWalk as ProcessRandomWalk
 from pyrenew.randomvariable import DistributionalVariable
-from pyrenew.time import validate_dow, weekly_to_daily
+from pyrenew.time import (
+    _temporal_period_calendar,
+    _weekly_leading_days,
+    validate_dow,
+    weekly_to_daily,
+)
 
 Parameterization = Literal["innovation", "state"]
 _VALID_PARAMETERIZATIONS: tuple[str, ...] = ("innovation", "state")
+
+
+@dataclass(frozen=True)
+class _TemporalOutput:
+    """Time range and population dimension of an existing latent output.
+
+    Attributes
+    ----------
+    site
+        Recorded NumPyro site name, including any scope prefix.
+    time_range
+        Full infection history, initialization days, or Rt dates after initialization.
+    population_dimension
+        Trailing population dimension, or None for a one-dimensional trajectory.
+    period_size
+        Number of days per period, or None for daily values.
+    leading_days
+        Number of days in the first period before the selected time range starts.
+    description
+        Quantity, units, and centering of the recorded values.
+    """
+
+    site: str
+    time_range: Literal["history", "initialization", "rt_dates"] | None
+    population_dimension: Literal["single_process", "subpopulation"] | None
+    period_size: int | None = None
+    leading_days: int = 0
+    description: str = ""
 
 
 @runtime_checkable
@@ -814,7 +848,7 @@ class StepwiseTemporalProcess(TemporalProcess):
             Number of coarse samples required to cover ``n_timepoints`` under
             model-index-aligned repetition.
         """
-        return (n_timepoints + self.step_size - 1) // self.step_size
+        return _temporal_period_calendar(n_timepoints, period_size=self.step_size)[1]
 
     def sample(
         self,
@@ -928,9 +962,10 @@ class WeeklyTemporalProcess(TemporalProcess):
             raise ValueError(
                 "first_day_dow is required at sample time for WeeklyTemporalProcess"
             )
-        validate_dow(first_day_dow, "first_day_dow")
-        trim = (first_day_dow - self.start_dow) % 7
-        return (n_timepoints + trim + 6) // 7
+        leading_days = _weekly_leading_days(first_day_dow, self.start_dow)
+        return _temporal_period_calendar(
+            n_timepoints, period_size=7, leading_days=leading_days
+        )[1]
 
     def sample(
         self,
@@ -988,3 +1023,110 @@ class WeeklyTemporalProcess(TemporalProcess):
             week_start_dow=self.start_dow,
             output_data_first_dow=first_day_dow,
         )[:n_timepoints]
+
+
+def _period_outputs(
+    process: TemporalProcess,
+    *,
+    name_prefix: str,
+    population_dimension: Literal["single_process", "subpopulation"],
+    first_day_dow: int | None,
+    time_range: Literal["history", "rt_dates"] = "rt_dates",
+    description: str = "Log reproduction number; dimensionless.",
+) -> tuple[_TemporalOutput, ...]:
+    """Describe existing weekly/coarse outputs of a temporal process.
+
+    Parameters
+    ----------
+    process
+        Temporal process whose recorded period outputs should receive dates.
+        Processes without weekly or stepwise wrappers return no descriptions.
+    name_prefix
+        Prefix passed to sampling. Recorded period sites append ``_weekly`` or
+        ``_coarse`` and retain their existing unscoped names.
+    population_dimension
+        Trailing dimension used by the process: ``single_process`` for baseline
+        or single-population Rt, or ``subpopulation`` for deviations.
+    first_day_dow
+        Weekday of the first post-initialization Rt date, with Monday as zero.
+        Required for an outer ``WeeklyTemporalProcess``.
+
+    time_range
+        Daily range used by the owning process: history or post-initialization Rt.
+    description
+        Quantity and units of the period values, including any centering.
+
+    Returns
+    -------
+    tuple[_TemporalOutput, ...]
+        Existing period outputs on the selected range, with period sizes and
+        leading-day offsets expressed in days. This function does not sample.
+
+    Notes
+    -----
+    An outer weekly process has period size 7 and leading days
+    ``(first_day_dow - process.start_dow) % 7``. An outer stepwise process has
+    period size ``process.step_size`` and zero leading days, so its first period
+    starts on the first Rt date.
+
+    Inner processes operate on their enclosing process's period index, rather
+    than its daily calendar. Translate each inner description into the enclosing
+    process's units using:
+
+    ```python
+    combined_size = outer_size * inner_size
+    combined_leading_days = outer_leading_days + outer_size * inner_leading_days
+    ```
+
+    Recursive translation expresses every returned description in days. For
+    ``WeeklyTemporalProcess(StepwiseTemporalProcess(..., step_size=2), ...)``,
+    each inner step spans 14 days and begins at the enclosing week's boundary.
+    The weekly and coarse descriptions both retain that boundary even when the
+    first requested Rt date falls partway through the period.
+
+    Pass ``first_day_dow=None`` to inner descriptions, matching sampling, which
+    does not forward the outer weekday to an inner process. An inner weekly
+    wrapper therefore raises the same missing-weekday error as sampling.
+    """
+    if isinstance(process, WeeklyTemporalProcess):
+        if first_day_dow is None:
+            raise ValueError(
+                "first_day_dow is required at sample time for WeeklyTemporalProcess"
+            )
+        period_size = 7
+        leading_days = _weekly_leading_days(first_day_dow, process.start_dow)
+        suffix = "weekly"
+    elif isinstance(process, StepwiseTemporalProcess):
+        period_size = process.step_size
+        leading_days = 0
+        suffix = "coarse"
+    else:
+        return ()
+
+    output = _TemporalOutput(
+        site=f"{name_prefix}_{suffix}",
+        time_range=time_range,
+        population_dimension=population_dimension,
+        period_size=period_size,
+        leading_days=leading_days,
+        description=description,
+    )
+    inner_outputs = _period_outputs(
+        process.inner,
+        name_prefix=name_prefix,
+        population_dimension=population_dimension,
+        first_day_dow=None,
+        time_range=time_range,
+        description=description,
+    )
+    translated = []
+    for inner in inner_outputs:
+        assert inner.period_size is not None
+        translated.append(
+            replace(
+                inner,
+                period_size=period_size * inner.period_size,
+                leading_days=leading_days + period_size * inner.leading_days,
+            )
+        )
+    return (output, *translated)
