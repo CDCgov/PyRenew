@@ -2,21 +2,31 @@
 
 import importlib.util
 from pathlib import Path
+from types import ModuleType
 
 
-def _load_postprocessor():  # numpydoc ignore=GL08
+def _load_postprocessor() -> ModuleType:
+    """Load the documentation Markdown postprocessor.
+
+    Returns
+    -------
+    ModuleType
+        Module containing the Markdown postprocessing functions.
+    """
     script_path = (
         Path(__file__).parents[1] / "docs_scripts" / "postprocess_generated_markdown.py"
     )
     spec = importlib.util.spec_from_file_location(
         "postprocess_generated_markdown", script_path
     )
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def test_postprocess_generated_markdown_adds_alt_text_paragraph():  # numpydoc ignore=GL08
+def test_postprocess_generated_markdown_adds_alt_text_paragraph() -> None:
+    """Display image alt text beneath HTML images."""
     postprocessor = _load_postprocessor()
 
     result = postprocessor.postprocess_generated_markdown(
@@ -29,7 +39,8 @@ def test_postprocess_generated_markdown_adds_alt_text_paragraph():  # numpydoc i
     )
 
 
-def test_postprocess_generated_markdown_does_not_duplicate_alt_text_paragraph():  # numpydoc ignore=GL08
+def test_postprocess_generated_markdown_does_not_duplicate_alt_text_paragraph() -> None:
+    """Keep existing image descriptions from appearing twice."""
     postprocessor = _load_postprocessor()
 
     result = postprocessor.postprocess_generated_markdown(

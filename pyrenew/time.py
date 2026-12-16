@@ -4,8 +4,8 @@ Helper functions for handling timeseries in Pyrenew.
 Days of the week in pyrenew are 0-indexed and follow ISO standards,
 so 0 is Monday and 6 is Sunday.
 
-Calendar concepts used elsewhere in pyrenew
--------------------------------------------
+Notes
+-----
 
 Two day-of-week concepts appear across the codebase. They name distinct
 things; do not conflate them.
@@ -170,6 +170,54 @@ def convert_date(date: dt.datetime | dt.date | np.datetime64) -> dt.date:
         "convert_date expects a numpy.datetime64, datetime.datetime, or "
         f"datetime.date; got {type(date)}"
     )
+
+
+def _history_start(
+    obs_start_date: dt.date | dt.datetime | np.datetime64,
+    n_init: int,
+) -> dt.date:
+    """Return the first date of the infection history, including initialization.
+
+    Returns
+    -------
+    datetime.date
+        Date ``n_init`` days before the first post-initialization day.
+    """
+    return convert_date(obs_start_date) - dt.timedelta(days=n_init)
+
+
+def _weekly_leading_days(first_day_dow: int, start_dow: int) -> int:
+    """Return the days in the first calendar week before the trajectory starts.
+
+    Returns
+    -------
+    int
+        Number of days to omit from the beginning of the first week.
+    """
+    validate_dow(first_day_dow, "first_day_dow")
+    validate_dow(start_dow, "start_dow")
+    return (first_day_dow - start_dow) % 7
+
+
+def _temporal_period_calendar(
+    n_timepoints: int,
+    *,
+    period_size: int,
+    leading_days: int = 0,
+) -> tuple[int, int]:
+    """Return the first period's start position and number of overlapping periods.
+
+    Returns
+    -------
+    tuple[int, int]
+        Start position and period count, including partial boundary periods.
+    """
+    if n_timepoints < 1 or period_size < 1:
+        raise ValueError("n_timepoints and period_size must be positive")
+    if not 0 <= leading_days < period_size:
+        raise ValueError("leading_days must be within the first period")
+    n_periods = (n_timepoints + leading_days + period_size - 1) // period_size
+    return -leading_days, n_periods
 
 
 def validate_mmwr_dates(dates: ArrayLike) -> None:
@@ -347,12 +395,10 @@ def weekly_to_daily(
     of that week.
     """
 
-    validate_dow(week_start_dow, "week_start_dow")
     if output_data_first_dow is None:
         output_data_first_dow = week_start_dow
-    validate_dow(output_data_first_dow, "output_data_first_dow")
 
-    offset = (output_data_first_dow - week_start_dow) % 7
+    offset = _weekly_leading_days(output_data_first_dow, week_start_dow)
     return jnp.repeat(
         weekly_values,
         repeats=7,
@@ -563,8 +609,8 @@ def aggregate_with_dates(
 
         weekly_data = daily_to_mmwr_epiweekly(daily_data, first_dow)
 
-        # Calculate first Saturday (MMWR week end)
-        days_to_saturday = (5 - start_date.weekday()) % 7
+        # Saturday ending the first complete MMWR week (Sunday to Saturday)
+        days_to_saturday = (6 - first_dow) % 7 + 6
         first_weekly_date = start_date + dt.timedelta(days=days_to_saturday)
 
     elif target_freq == "weekly":

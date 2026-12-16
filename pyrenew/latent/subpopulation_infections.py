@@ -20,7 +20,12 @@ from pyrenew.latent.base import (
     _compute_renewal,
     _validate_feedback_options,
 )
-from pyrenew.latent.temporal_processes import TemporalProcess, _zero_sum_deviations
+from pyrenew.latent.temporal_processes import (
+    TemporalProcess,
+    _period_outputs,
+    _TemporalOutput,
+    _zero_sum_deviations,
+)
 from pyrenew.math import r_approx_from_R
 from pyrenew.metaclass import RandomVariable
 from pyrenew.time import validate_dow
@@ -34,6 +39,10 @@ class BaseSubpopulationInfections(BaseLatentInfectionProcess):
     $\mathcal{R}(t)$ of each subpopulation is the log of the baseline plus
     a deviation, and the deviations sum to zero on each day, so the
     baseline is the geometric mean of the subpopulation values.
+
+    Recorded weekly/coarse and daily ``subpop_deviations`` outputs contain
+    zero-sum deviations obtained by transforming K - 1 independent coordinates
+    into K subpopulation values.
 
     The starting log $\mathcal{R}(t)$ and the initial infections are each
     either one value for all subpopulations or one value per subpopulation.
@@ -131,6 +140,65 @@ class BaseSubpopulationInfections(BaseLatentInfectionProcess):
             raise ValueError("subpop_rt_deviation_process is required")
         self.subpop_rt_deviation_process = _zero_sum_deviations(
             subpop_rt_deviation_process
+        )
+
+    def _time_outputs(self, *, first_day_dow: int) -> tuple[_TemporalOutput, ...]:
+        """Describe the dated outputs produced by this infection model.
+
+        Returns
+        -------
+        tuple[_TemporalOutput, ...]
+            Infection history, initialization, and daily and period Rt outputs.
+            Period and daily deviations both sum to zero across subpopulations
+            at each date.
+        """
+        return (
+            *super()._time_outputs(first_day_dow=first_day_dow),
+            _TemporalOutput(
+                f"{self.name}::I0_init_all_subpops",
+                "initialization",
+                "subpopulation",
+                description="Initialization infections per person per day within each subpopulation.",
+            ),
+            *(
+                _TemporalOutput(
+                    f"{self.name}::{site}",
+                    "rt_dates",
+                    "single_process",
+                    description=(
+                        "Baseline log reproduction number; dimensionless."
+                        if site.startswith("log_")
+                        else "Baseline reproduction number; dimensionless."
+                    ),
+                )
+                for site in ("log_rt_baseline", "rt_baseline")
+            ),
+            *(
+                _TemporalOutput(
+                    f"{self.name}::{site}",
+                    "rt_dates",
+                    "subpopulation",
+                    description=(
+                        "Zero-sum subpopulation log Rt deviation; dimensionless."
+                        if site == "subpop_deviations"
+                        else "Subpopulation reproduction number; dimensionless."
+                    ),
+                )
+                for site in ("rt_subpop", "rt_subpop_adjusted", "subpop_deviations")
+            ),
+            *_period_outputs(
+                self.baseline_rt_process,
+                name_prefix="log_rt_baseline",
+                population_dimension="single_process",
+                first_day_dow=first_day_dow,
+            ),
+            *_period_outputs(
+                self.subpop_rt_deviation_process,
+                name_prefix="subpop_deviations",
+                description="Zero-sum subpopulation log Rt deviation; dimensionless.",
+                population_dimension="subpopulation",
+                first_day_dow=first_day_dow,
+            ),
         )
 
     def _validate_and_prepare_I0(

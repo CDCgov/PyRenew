@@ -605,6 +605,105 @@ class TestBaseObservationProcessValidation:
 class TestRightTruncation:
     """Test right-truncation adjustment in count observation processes."""
 
+    @pytest.mark.parametrize("noise_type", [PoissonNoise, NegativeBinomialNoise])
+    @pytest.mark.parametrize("delay_length", [1, 2])
+    def test_masked_post_cutoff_likelihood_and_gradients(
+        self,
+        noise_type: type[PoissonNoise] | type[NegativeBinomialNoise],
+        delay_length: int,
+    ) -> None:
+        """Masked cutoff and initialization days leave finite, correct gradients."""
+        infections = jnp.array([100.0, 200.0, 300.0, 400.0])
+        delay_pmf = jnp.ones(delay_length) / delay_length
+        obs = jnp.array([4.0, 2.0, jnp.nan, jnp.nan])
+        if delay_length == 2:
+            obs = obs.at[0].set(jnp.nan)
+
+        def model(
+            reporting_pmf: jnp.ndarray,
+            ascertainment: jnp.ndarray,
+            concentration: jnp.ndarray,
+        ) -> None:
+            """Condition counts on observations before the reporting cutoff."""
+            noise = (
+                PoissonNoise()
+                if noise_type is PoissonNoise
+                else NegativeBinomialNoise(
+                    DeterministicVariable("concentration", concentration)
+                )
+            )
+            process = PopulationCounts(
+                name="test",
+                ascertainment_rate_rv=DeterministicVariable("ihr", ascertainment),
+                delay_distribution_rv=DeterministicPMF("delay", delay_pmf),
+                noise=noise,
+                right_truncation_rv=DeterministicVariable("rt_delay", reporting_pmf),
+            )
+            process.sample(infections=infections, obs=obs, right_truncation_offset=-2)
+
+        def log_p(
+            reporting_pmf: jnp.ndarray,
+            ascertainment: jnp.ndarray,
+            concentration: jnp.ndarray,
+        ) -> jnp.ndarray:
+            """Return the likelihood on the full four-day model axis.
+
+            Returns
+            -------
+            jnp.ndarray
+                Scalar log-likelihood.
+            """
+            value, _ = log_density(
+                model, (reporting_pmf, ascertainment, concentration), {}, params={}
+            )
+            return value
+
+        def reference_log_p(
+            reporting_pmf: jnp.ndarray,
+            ascertainment: jnp.ndarray,
+            concentration: jnp.ndarray,
+        ) -> jnp.ndarray:
+            """Score only observed days, with no masking or NaN initialization.
+
+            Returns
+            -------
+            jnp.ndarray
+                Scalar log-likelihood for the observed days.
+            """
+            if delay_length == 1:
+                means = ascertainment * jnp.array(
+                    [100.0 * reporting_pmf[:2].sum(), 200.0 * reporting_pmf[0]]
+                )
+            else:
+                means = ascertainment * jnp.array([150.0 * reporting_pmf[0]])
+            distribution = (
+                dist.Poisson(means)
+                if noise_type is PoissonNoise
+                else dist.NegativeBinomial2(means, concentration)
+            )
+            return distribution.log_prob(obs[delay_length - 1 : 2]).sum()
+
+        parameters = (jnp.array([0.2, 0.3, 0.5]), jnp.array(0.1), jnp.array(10.0))
+        value, trace = log_density(model, parameters, {}, params={})
+        expected_prediction = jnp.array(
+            [5.0, 4.0, 0.0, 0.0] if delay_length == 1 else [jnp.nan, 3.0, 0.0, 0.0]
+        )
+        assert jnp.allclose(
+            trace["test_predicted"]["value"], expected_prediction, equal_nan=True
+        )
+        site = trace["test_obs"]
+        log_probs = site["fn"].log_prob(site["value"])
+        assert jnp.all(jnp.isfinite(log_probs))
+        assert jnp.all(log_probs[2:] == 0.0)
+        assert jnp.isfinite(value)
+        assert jnp.allclose(value, reference_log_p(*parameters))
+
+        gradients = jax.grad(log_p, argnums=(0, 1, 2))(*parameters)
+        expected_gradients = jax.grad(reference_log_p, argnums=(0, 1, 2))(*parameters)
+        for gradient, expected in zip(gradients, expected_gradients, strict=True):
+            assert jnp.all(jnp.isfinite(gradient))
+            assert jnp.allclose(gradient, expected)
+
     def test_no_truncation_rv_unchanged(self, simple_delay_pmf):
         """Test that right_truncation_rv=None produces unchanged behavior."""
         process = PopulationCounts(
@@ -760,6 +859,55 @@ class TestRightTruncation:
         assert jnp.isclose(result.predicted[-2, 0], 50.0)
         assert jnp.isclose(result.predicted[-1, 0], 20.0)
         assert jnp.allclose(result.predicted[:, 0], result.predicted[:, 1])
+
+
+@pytest.mark.parametrize("subpop", [False, True])
+@pytest.mark.parametrize("irregular", [False, True])
+def test_negative_reporting_offset_before_weekly_aggregation(
+    subpop: bool, irregular: bool
+) -> None:
+    """Adjust individual days before summing weeks and selecting observations."""
+    process = (SubpopulationCounts if subpop else PopulationCounts)(
+        name="weekly",
+        ascertainment_rate_rv=DeterministicVariable("rate", 1.0),
+        delay_distribution_rv=DeterministicPMF("delay", jnp.array([1.0])),
+        right_truncation_rv=DeterministicPMF(
+            "reporting_delay", jnp.array([0.2, 0.3, 0.5])
+        ),
+        noise=PoissonNoise(),
+        aggregation="weekly",
+        start_dow=0,
+        reporting_schedule="irregular" if irregular else "regular",
+    )
+    infections = 10.0 * jnp.arange(1, 15)
+    proportions = jnp.array([1.0] * 10 + [0.5, 0.2, 0.0, 0.0])
+    expected_daily = infections * proportions
+    expected_weekly = jnp.array([280.0, 349.0])
+    if subpop:
+        infections = jnp.stack([infections, 2 * infections], axis=1)
+        expected_daily = jnp.stack([expected_daily, 2 * expected_daily], axis=1)
+        expected_weekly = jnp.stack([expected_weekly, 2 * expected_weekly], axis=1)
+    args: dict[str, ArrayLike] = {}
+    if irregular:
+        args["period_end_times"] = jnp.array([6, 13])
+    if subpop:
+        args["subpop_indices"] = jnp.array([1, 0] if irregular else [0, 1])
+    with numpyro.handlers.seed(rng_seed=1), numpyro.handlers.trace() as trace:
+        result = process.sample(
+            infections,
+            first_day_dow=0,
+            right_truncation_offset=-2,
+            **args,
+        )
+    assert jnp.allclose(trace["weekly_prop_already_reported"]["value"], proportions)
+    assert jnp.allclose(trace["weekly_predicted_daily"]["value"], expected_daily)
+    assert jnp.allclose(result.predicted, expected_weekly)
+    expected_mean = (
+        expected_weekly[jnp.array([0, 1]), jnp.array([1, 0])]
+        if subpop and irregular
+        else expected_weekly
+    )
+    assert jnp.allclose(trace["weekly_obs"]["fn"].mean, expected_mean)
 
 
 class TestDayOfWeek:
@@ -1973,3 +2121,113 @@ class TestDayOfWeekNanGradientSafety:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.parametrize("count_class", [PopulationCounts, SubpopulationCounts])
+@pytest.mark.parametrize("schedule", ["regular", "irregular"])
+@pytest.mark.parametrize(
+    "aggregation,n_total,offset,n_periods",
+    [
+        ("daily", 3, 0, 3),
+        ("weekly", 3, 6, 0),
+        ("weekly", 10, 6, 0),
+        ("weekly", 20, 6, 2),
+    ],
+)
+def test_count_calendar_and_selection(
+    count_class: type,
+    schedule: str,
+    aggregation: str,
+    n_total: int,
+    offset: int,
+    n_periods: int,
+) -> None:
+    """Calendars, validation, and sampled positions agree on short daily axes."""
+    process = count_class(
+        name="calendar",
+        ascertainment_rate_rv=DeterministicVariable("rate", 1.0),
+        delay_distribution_rv=DeterministicPMF("delay", jnp.array([1.0])),
+        noise=PoissonNoise(),
+        aggregation=aggregation,
+        reporting_schedule=schedule,
+        start_dow=6,
+    )
+    assert process.count_calendar(n_total, 0) == (offset, n_periods)
+    daily = jnp.arange(1.0, n_total + 1)
+    subpop = count_class is SubpopulationCounts
+    infections = jnp.stack([daily, daily * 2], axis=1) if subpop else daily
+    expected = (
+        infections if aggregation == "daily" else jnp.array([70.0, 119.0])[:n_periods]
+    )
+    if subpop and aggregation == "weekly":
+        expected = jnp.stack([expected, expected * 2], axis=1)
+    ends = jnp.array(
+        [0, 2] if aggregation == "daily" else ([12, 19] if n_periods else []), dtype=int
+    )
+    args = {}
+    if schedule == "irregular":
+        args["period_end_times"] = ends
+    if subpop:
+        args["subpop_indices"] = (
+            jnp.array([0, 1], dtype=int)
+            if schedule == "regular"
+            else jnp.ones(ends.shape, dtype=int)
+        )
+    with numpyro.handlers.seed(rng_seed=4), numpyro.handlers.trace() as trace:
+        result = process.sample(infections, first_day_dow=0, **args)
+    assert jnp.array_equal(result.predicted, expected)
+    selected = (
+        expected
+        if schedule == "regular"
+        else (
+            expected[
+                jnp.array([0, 2]) if aggregation == "daily" else jnp.arange(n_periods)
+            ]
+        )
+    )
+    if subpop and schedule == "irregular":
+        selected = selected[:, 1]
+    assert result.observed.shape == selected.shape
+    assert trace["calendar_obs"]["fn"].mean.shape == selected.shape
+    assert jnp.array_equal(trace["calendar_obs"]["fn"].mean, selected)
+    process.validate_data(n_total, 2, obs=result.observed, first_day_dow=0, **args)
+
+
+@pytest.mark.parametrize("count_class", [PopulationCounts, SubpopulationCounts])
+@pytest.mark.parametrize("n_total", [0, 3])
+@pytest.mark.parametrize("observed", [False, True])
+def test_negative_reporting_offset(
+    count_class: type[PopulationCounts] | type[SubpopulationCounts],
+    n_total: int,
+    observed: bool,
+) -> None:
+    """Accept negative reporting offsets with present, absent, or empty data."""
+    process = count_class(
+        name="reports",
+        ascertainment_rate_rv=DeterministicVariable("rate", 1.0),
+        delay_distribution_rv=DeterministicPMF("delay", jnp.array([1.0])),
+        noise=PoissonNoise(),
+    )
+    shape = (n_total, 1) if count_class is SubpopulationCounts else (n_total,)
+    process.validate_data(
+        n_total,
+        1,
+        obs=jnp.zeros(shape) if observed else None,
+        subpop_indices=jnp.array([0]),
+        right_truncation_offset=-1,
+    )
+
+
+@pytest.mark.parametrize("weekday", [None, -1, 7])
+def test_count_calendar_requires_weekday(weekday: int | None) -> None:
+    """Even an empty weekly calendar requires a valid first weekday."""
+    process = PopulationCounts(
+        name="weekly",
+        ascertainment_rate_rv=DeterministicVariable("rate", 0.1),
+        delay_distribution_rv=DeterministicPMF("delay", jnp.array([1.0])),
+        noise=PoissonNoise(),
+        aggregation="weekly",
+        start_dow=6,
+    )
+    with pytest.raises(ValueError, match="first_day_dow"):
+        process.count_calendar(0, weekday)

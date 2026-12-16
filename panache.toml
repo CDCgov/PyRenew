@@ -3,3 +3,6 @@ flavor = "gfm"
 wrap = "sentence"
 [formatters]
 python = "ruff"
+
+[lint.rules]
+heading-hierarchy = false

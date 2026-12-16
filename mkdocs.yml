@@ -49,7 +49,8 @@ markdown_extensions:
       toc_depth: 2
   - footnotes
   - md_in_html
-  - pymdownx.snippets
+  - pymdownx.snippets:
+      check_paths: true
   - pymdownx.arithmatex:
       generic: true
   - pymdownx.details
