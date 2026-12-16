@@ -91,14 +91,13 @@ It is not a fitted or sampled renewal model.
 The first wave peaks in February; the second begins rising in March.
 Each signal is a delayed transformation of that same curve, with the parameters in the metadata.
 
-![Prescribed synthetic infections: a baseline of 700 plus waves peaking on February 7 and April 16, shown through April 30.](infection_waves.svg)
+![Prescribed synthetic infections through March 31: a baseline of 700 plus two wave contributions.](infection_waves.svg)
 
 The plot shows the prescribed infection trajectory used to generate the observations.
 The total is the baseline of 700 infections per day plus both wave contributions.
 The first wave has amplitude 2,200 and width 17 days; the second has amplitude 1,500 and width 18 days.
 For each wave, the generator computes `amplitude * exp(-0.5 * ((day - center) / width)**2)`.
 The second wave's rise overlaps the first wave's decline, producing the renewed rise in late March.
-The shaded period extends the same formula through April 30 to show the second peak; it is an illustration of the synthetic input, not a fitted forecast.
 
 Hospital daily expected counts are delayed infections multiplied by an ascertainment rate.
 Daily negative-binomial draws are summed over complete Sunday–Saturday weeks.
