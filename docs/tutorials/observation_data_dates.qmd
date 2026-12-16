@@ -39,8 +39,9 @@ import jax.numpy as jnp
 import jax.random as random
 import numpy as np
 import numpyro.distributions as dist
-import plotnine as p9
 import pandas as pd
+import plotnine as p9
+import polars as pl
 import time
 import warnings
 from datetime import date
@@ -70,17 +71,53 @@ from pyrenew import datasets
 from pyrenew.modeldata import *
 ```
 
+```{python}
+#| label: helper-functions
+
+def first_and_last_rows(data: pl.DataFrame) -> pd.DataFrame:
+    """Show the first and last observation with an ellipsis for intervening rows."""
+    return pd.DataFrame(
+        [
+            data.row(0, named=True),
+            {column: "…" for column in data.columns},
+            data.row(-1, named=True),
+        ],
+        columns=data.columns,
+        index=["First row", "…", "Last row"],
+    )
+
+
+def summarize_signal(
+    values: xr.DataArray, dates: xr.DataArray, name: str
+) -> pd.DataFrame:
+    """Summarize one signal over chains and draws on its observation dates."""
+    valid = values.coords.get(f"{values.name}__valid")
+    if valid is not None:
+        values = values.where(valid)
+    intervals = values.quantile([0.05, 0.5, 0.95], dim=("chain", "draw"))
+    return pd.DataFrame(
+        {
+            "observation": name,
+            "period_end": dates.values,
+            "lower": intervals.sel(quantile=0.05).values,
+            "median": intervals.sel(quantile=0.5).values,
+            "upper": intervals.sel(quantile=0.95).values,
+        }
+    )
+```
+
 ## Overview
 
 PyRenew lets you define a `MultiSignalModel` and fit it to observation data from one or more sources.
 Calling `model.run()` fits the model using MCMC, producing posterior draws of model parameters and latent quantities, including infections.
-Calling `model.posterior_predictive()` then uses those draws to generate predictions, including recent outcomes not yet reported and future outcomes.
+Calling `model.to_datatree(data)` returns labeled fitted results for inspection.
+Calling `model.predict(data, ...)` uses the fitted draws to generate labeled predictions, including recent outcomes not yet reported and future outcomes.
 
 A shared model timeline connects observations from different sources with fitted and predicted quantities, so that each observation period and each value of a latent process correspond to the appropriate dates.
 The `pyrenew.modeldata` module organizes inputs and outputs on this timeline
 
 - `ModelData` contains the prepared fitting inputs
-- `ModelOutputData` provides the dates and labels used to organize fitted and predictive samples
+- `PredictionData` lets us inspect prediction targets before sampling
 
 For fitting, we supply the available observations and their dates.
 For prediction, we specify how far the model timeline should extend.
@@ -107,49 +144,43 @@ model.run(
 ```
 
 We can then examine the model fit.
-Calling `data.for_output()` prepares the output dates and labels; `to_datatree()` applies them to the fitted samples and returns an [ArviZ DataTree](https://arviz-devs.github.io/EABM/Chapters/DataTree.html) results for analysis.
-Note that `to_datatree()` attaches dates and labels to stored samples; it does not run the model again.
+Calling `model.to_datatree(data)` attaches dates and labels to stored samples and returns an [ArviZ DataTree](https://arviz-devs.github.io/EABM/Chapters/DataTree.html) without running the model again.
 
 ```python
-output = data.for_output()
-results = output.to_datatree(posterior=model.mcmc)
+fit = model.to_datatree(data)
 
-infections = results["posterior"]["latent_infections"]
+infections = fit["posterior"]["log_rt_baseline_weekly"]
 interval = infections.quantile([0.05, 0.5, 0.95], dim=("chain", "draw"))
 ```
 
-The results also contain the original observations in `observed_data` and available MCMC diagnostics in sample_stats, which we can use during model development to assess the fit and investigate sampling problems.
-
-Once data has been prepared and the model fitted, `data.for_output()` creates a `ModelOutputData` object with the inputs needed to forecast future observations and latent quantities, such as infections, through the requested date.
-`data.for_output()` prepares both the model inputs and the outputs to request.
-`prediction.model_kwargs` contains the inputs needed to generate predictions through the requested date.
-`pyrenew.modeldata` automatically prepares `prediction.return_sites` with the model outputs it manages.
-Pass it through `numpyro_predictive_args` as shown; you do not need to select outputs yourself.
+The results also contain original observations in `observed_data` and available MCMC diagnostics in `sample_stats` for assessing the fit.
+To return only particular fitted quantities, supply their NumPyro site names:
 
 ```python
-prediction = data.for_output(end_date="2026-04-11")
-predictive_samples = model.posterior_predictive(
-    rng_key=random.key(43),
-    numpyro_predictive_args={"return_sites": prediction.return_sites},
-    **prediction.model_kwargs,
+fit = model.to_datatree(
+    data,
+    posterior_sites=["log_rt_baseline_weekly", "ed_obs"],
 )
 ```
 
-Calling `prediction.to_datatree()` attaches dates and labels to fitted and predictive samples and returns a `DataTree` for analysis.
-Here, forecast infections are selected by date and summarized with a median and 90% interval:
+After examining the fit, we can generate predictions through an inclusive endpoint:
 
 ```python
-results = prediction.to_datatree(
-    posterior=model.mcmc,
-    predictions=predictive_samples,
+results = model.predict(
+    data,
+    rng_key=random.key(43),
+    end_date="2026-04-11",
 )
 
-infections = results["predictions"]["latent_infections"]
+infections = results["predictions"]["log_rt_baseline_weekly"]
 forecast = infections.sel(date=slice("2026-03-31", "2026-04-11"))
 interval = forecast.quantile([0.05, 0.5, 0.95], dim=("chain", "draw"))
 ```
 
-The `results` object also contains fitted samples in `posterior`, original observations in `observed_data`, and available MCMC diagnostics in `sample_stats` for comparing predictions with observations and assessing the fit.
+Predictions cover the fitting period and extend through the endpoint.
+Omitting `end_date` generates predictions through the fitting endpoint.
+The result also contains fitted samples on their original dates, original observations, and available sampler diagnostics.
+If we want to inspect prediction targets first, `data.prepare_prediction(end_date="2026-04-11").output_rows` shows their dates and labels without sampling.
 
 The rest of this tutorial works through these steps using observation data with different frequencies, date coverage, and reporting completeness.
 
@@ -189,25 +220,6 @@ metadata = datasets.load_modeldata_example_metadata()
 hospital = tables["hospital"]
 ed = tables["ed"]
 wastewater = tables["wastewater"]
-```
-```{python}
-#| label: format-observation-excerpts
-#| echo: false
-
-import polars as pl
-
-
-def first_and_last_rows(data: pl.DataFrame) -> pd.DataFrame:
-    """Show the first and last observation with an ellipsis for intervening rows."""
-    return pd.DataFrame(
-        [
-            data.row(0, named=True),
-            {column: "…" for column in data.columns},
-            data.row(-1, named=True),
-        ],
-        columns=data.columns,
-        index=["First row", "…", "Last row"],
-    )
 ```
 
 #### Hospital addmissions, weekly totals
@@ -826,12 +838,46 @@ model.run(
 )
 ```
 
-The fitted model now holds posterior draws that we will use to generate predictions in the next section.
+The fitted model now holds posterior draws.
+We call `model.to_datatree(data)` to get the fitted results.
+We summarize each trajectory with its median and central 90% interval over `chain` and `draw` and plot the weekly baseline log $\mathcal{R}(t)$.
+This model adjusts $\mathcal{R}(t)$ each day using recent infections; the adjusted $\mathcal{R}(t)$ determines new infections.
+The dashed line marks $\mathrm{log} \mathcal{R}(t) = 0$, equivalent to $\mathcal{R}(t)$ = 1$.
 
-## Preparing prediction data for forecasting
+```{python}
+#| label: examine-fitted-results
+
+fit = model.to_datatree(
+    data,
+    posterior_sites=["log_rt_baseline_weekly"],
+)
+weekly = fit["posterior"]["log_rt_baseline_weekly"].isel(single_process=0)
+fitted_summary = summarize_signal(
+    weekly, weekly.log_rt_baseline_weekly_period_end, "Weekly log $\mathcal{R}(t)$"
+)
+
+(
+    p9.ggplot(fitted_summary, p9.aes("period_end", "median"))
+    + p9.geom_ribbon(p9.aes(ymin="lower", ymax="upper"), fill="#377eb8", alpha=0.2)
+    + p9.geom_line(color="#377eb8")
+    + p9.geom_hline(yintercept=0, linetype="dashed")
+    + p9.labs(
+        x="Week ending",
+        y="Log R(t)",
+        title="Fitted weekly log $\mathcal{R}(t)$",
+    )
+    + theme_tutorial
+)
+```
+
+Original observations and available sampler diagnostics remain in `fit["observed_data"]` and `fit["sample_stats"]`.
+Request additional fitted parameters by their site names when examining their diagnostics.
+
+## Generating predictions for forecasting
 
 In this section we use the fitted model's posterior draws to forecast hospital admissions, ED visits, and wastewater measurements.
-We prepare prediction inputs from the existing ModelData object, generate predictions, and attach dates and signal labels to the resulting draws.
+We use `model.predict(data, ...)` to generate predictions with dates and signal labels.
+We can optionally inspect the targets first.
 
 For fitting, the supplied observations determined the shared training window.
 For forecasting, we specify an `end_date` through which the model should generate predictions.
@@ -841,16 +887,15 @@ Using March 31 as today (`as_of_date`), we will forecast through April 11.
 This gives daily ED and wastewater predictions for March 31--April 11 and hospital totals for the weeks ending April 4 and April 11.
 The first hospital forecast covers March 29--April 4.
 
-The essential prediction workflow is:
+The prediction workflow is:
 
-1. Call `data.for_output(end_date=...)` to prepare inputs extending the model timeline through the requested date.
-2. Inspect the returned `prediction.output_rows` to identify the signals, quantities, and reporting periods to be predicted.
-3. Call `model.posterior_predictive()` with the prepared inputs to generate predictions from the fitted posterior.
-4. Call `prediction.to_datatree(posterior=model.mcmc, predictions=predictive_samples)` to attach dates and labels to the draws, then select and plot the forecast periods.
+1. Optionally inspect the target dates with `data.prepare_prediction(end_date=...).output_rows`.
+2. Generate labeled results with `model.predict(data, rng_key=..., end_date=...)`.
+3. Select and summarize the periods to plot.
 
-#### Call `data.for_output()`
+#### Prepare targets for inspection
 
-This returns `ModelOutputData` without sampling the model.
+This returns `PredictionData` without sampling the model.
 The optional `end_date` defaults to the fitting endpoint; supply a later date to prepare a forecast.
 
 We specify the final prediction date, inclusive, using the prepared fitting data.
@@ -858,8 +903,10 @@ We use `as_of_date` to select forecast periods for display.
 
 ```{python}
 #| label: prepare-prediction-data
+#| echo: true
+#| code-fold: false
 
-prediction = data.for_output(end_date="2026-04-11")
+prediction = data.prepare_prediction(end_date="2026-04-11")
 ```
 
 #### Inspect the prediction dates
@@ -889,62 +936,48 @@ Daily forecasts begin March 31, the day after the shared training window ends---
 
 #### Generate posterior predictions
 
-We pass the prepared inputs to `model.posterior_predictive()` and request the observation and described latent outputs listed in `prediction.return_sites`.
+We call `model.predict()` using the fitting data and the same endpoint we inspected.
 This uses the fitted posterior draws without refitting the model.
+We select the quantities used by the plots below: the fitted reporting fraction, predicted weekly log $\mathcal{R}(t)$, and generated observations.
+These lists select returned quantities after sampling; they avoid converting and labeling unwanted arrays without changing the predictive sampling work.
 Reporting adjustment is disabled for prediction, so the ED outputs represent fully reported counts.
 
 ```{python}
 #| label: generate-posterior-predictions
+#| echo: true
+#| code-fold: false
 
-predictive_samples = model.posterior_predictive(
+results = model.predict(
+    data,
     rng_key=random.key(43),
-    numpyro_predictive_args={"return_sites": prediction.return_sites},
-    **prediction.model_kwargs,
+    end_date="2026-04-11",
+    posterior_sites=["ed_prop_already_reported"],
+    prediction_sites=[
+        "log_rt_baseline_weekly",
+        "hospital_obs",
+        "ed_obs",
+        "wastewater_obs",
+    ],
 )
 ```
 
 ## Retrieving and using model outputs
 
-We use `prediction.to_datatree()` to attach dates, population labels, and sensor labels to fitted and predictive samples.
+`model.predict()` has attached dates, population labels, and sensor labels to the selected fitted and predictive samples.
 The result keeps separate `posterior`, `sample_stats`, `observed_data`, and `predictions` groups.
-The `predictions` group contains both the weekly latent log R(t) and generated observations, while `observed_data` contains the supplied observations.
+The `predictions` group contains both the weekly latent log $\mathcal{R}(t)$ and generated observations, while `observed_data` contains the supplied observations.
 The DataTree attributes record the fitting and prediction endpoints.
 
 We summarize the full fitted and forecast timelines using medians and central 90% intervals over `chain` and `draw`.
 Each variable is summarized on its own dates.
-For the top panel, we select `log_rt_baseline_weekly`, the weekly latent log R(t) before infection feedback, and use its values directly on the log scale.
+For the top panel, we select `log_rt_baseline_weekly`, the weekly latent log $\mathcal{R}(t)$, and use its values directly on the log scale.
 The other panels show hospital admissions, ED visits, and wastewater measurements.
 
 ```{python}
 #| label: summarize-full-timelines
 
-results = prediction.to_datatree(
-    posterior=model.mcmc,
-    predictions=predictive_samples,
-)
-
-
-def summarize_signal(
-    values: xr.DataArray, dates: xr.DataArray, name: str
-) -> pd.DataFrame:
-    """Summarize one signal over chains and draws on its observation dates."""
-    valid = values.coords.get(f"{values.name}__valid")
-    if valid is not None:
-        values = values.where(valid)
-    intervals = values.quantile([0.05, 0.5, 0.95], dim=("chain", "draw"))
-    return pd.DataFrame(
-        {
-            "observation": name,
-            "period_end": dates.values,
-            "lower": intervals.sel(quantile=0.05).values,
-            "median": intervals.sel(quantile=0.5).values,
-            "upper": intervals.sel(quantile=0.95).values,
-        }
-    )
-
-
 labels = [
-    "Weekly latent log R(t) (before infection feedback)",
+    "Weekly latent log $\mathcal{R}(t)$",
     "Hospital admissions (weekly totals)",
     "ED visits (daily counts)",
     "Wastewater (log concentration)",
@@ -985,7 +1018,7 @@ curves = pd.concat([log_rt_summary, curves], ignore_index=True).rename(
 
 Variables with `quantity="posterior_predictive"` contain replicated observations across the fitted and forecast periods, generated using the fitted posterior.
 Their intervals show uncertainty in those generated observations, including observation noise.
-The log R(t) interval describes uncertainty in the latent process.
+The log $\mathcal{R}(t)$ interval describes uncertainty in the latent process.
 
 Hospital predictions represent complete weekly totals, plotted at their Saturday week-ending dates.
 ED predictions represent fully reported daily counts.
@@ -1001,7 +1034,7 @@ Lines connect the dated summaries for display.
 #| label: fig-weekly-log-rt-signals
 #| echo: false
 #| fig-cap: >-
-#|   Weekly latent log R(t) before infection feedback, alongside fitted and forecast signals.
+#|   Weekly latent log $\mathcal{R}(t)$, alongside fitted and forecast signals.
 #|   Blue curves and ribbons cover fitted dates; red curves and ribbons cover forecast dates.
 #|   The red vertical line marks March 30, the last observation date.
 #|   Points show observations, with open points marking incomplete ED reports.
@@ -1116,10 +1149,10 @@ weekly_log_rt_signals_plot = (
         y="",
         color="",
         linetype="",
-        title="Weekly log R(t) and Fitted / Forecast Signals",
+        title="Weekly log $\mathcal{R}(t)$ and Fitted / Forecast Signals",
         caption=(
             f"Red vertical line: last observation date ({cutoff:%b %d}). Shading: forecast period.\n"
-            "Lines: medians. Bands: 90% credible interval for log R(t); 90% predictive intervals for signals.\n"
+            "Lines: medians. Bands: 90% credible interval for log $\mathcal{R}(t)$; 90% predictive intervals for signals.\n"
             "Dots: observations; open dots: incomplete ED reports. ED predictions are fully reported."
         ),
     )

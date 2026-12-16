@@ -42,7 +42,7 @@ from pyrenew.observation.measurement_observations import MeasurementObservation
 from pyrenew.time import _history_start
 
 if TYPE_CHECKING:
-    from pyrenew.modeldata.output import ModelOutputData
+    from pyrenew.modeldata.predict import PredictionData
 
 _LABEL_SCHEMA = {
     "observation": pl.String,
@@ -476,7 +476,9 @@ class ModelData:
     Preparation metadata is immutable. Argument and label dictionaries and
     inspection tables are returned as independent editable copies; immutable
     arrays are shared. Changes to the model do not alter this preparation.
-    Prepare data again before fitting or predicting with a changed model.
+    Prepare matching data and fit again after changing the model's statistical
+    configuration. Use ``model.to_datatree(data)`` to examine fitted results and
+    ``model.predict(data, rng_key=key, ...)`` to generate labeled predictions.
     """
 
     _model_kwargs: Mapping[str, object] = field(repr=False)
@@ -530,8 +532,10 @@ class ModelData:
         """
         return self._aligned_observations.clone()
 
-    def for_output(self, *, end_date: DateInput | None = None) -> ModelOutputData:
-        """Prepare output dates, labels, and arguments for predictive sampling.
+    def prepare_prediction(
+        self, *, end_date: DateInput | None = None
+    ) -> PredictionData:
+        """Prepare prediction targets and arguments without sampling the model.
 
         Parameters
         ----------
@@ -544,14 +548,15 @@ class ModelData:
 
         Returns
         -------
-        ModelOutputData
+        PredictionData
             Independent predictive arguments, return sites, labeled targets, and
             fitted and output coordinates. Population size is retained from
-            fitting. This method does not sample the model.
+            fitting. Inspect targets with ``output_rows``; use ``model.predict()``
+            with the original fitting data to generate labeled predictions.
         """
-        from pyrenew.modeldata.output import _prepare_output
+        from pyrenew.modeldata.predict import _prepare_prediction
 
-        return _prepare_output(
+        return _prepare_prediction(
             self, self.training_end if end_date is None else end_date
         )
 

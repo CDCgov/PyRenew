@@ -1,4 +1,4 @@
-"""Prepare dated observations and label predictions from builder-created models.
+"""Prepare dated observations and inspect prediction targets.
 
 Carry the dates used during model execution into observation labels and prepared
 latent coordinates, so users do not need to reconstruct dates from array positions.
@@ -7,13 +7,14 @@ to outputs whose processes explicitly describe their time axes; custom temporal
 outputs need those descriptions too.
 
 ``prepare_model_data()`` aligns observations to the fitting calendar and retains
-coordinates for supported latent outputs. ``ModelData.for_output()`` prepares
-output dates, labels, and predictive arguments while preserving the fitting
-calendar. ``ModelOutputData.to_datatree()`` labels fitted samples and supplied predictions.
-Date selection changes exported coverage without changing sampling.
+coordinates for supported latent outputs. Use ``model.to_datatree(data)`` to
+examine a fit and ``model.predict(data, rng_key=key, ...)`` to generate labeled
+predictions. Both methods can select exported sites without changing sampling.
+``ModelData.prepare_prediction()`` returns a ``PredictionData`` object for
+inspecting targets or using prepared arguments with lower-level sampling methods.
 """
 
-from pyrenew.modeldata.output import ModelOutputData
+from pyrenew.modeldata.predict import PredictionData
 from pyrenew.modeldata.prepare import ModelData, prepare_model_data
 from pyrenew.modeldata.read import (
     read_observations_from_file,
@@ -25,7 +26,7 @@ __all__ = [
     "ObservationData",
     "SubpopulationData",
     "ModelData",
-    "ModelOutputData",
+    "PredictionData",
     "read_observations_from_file",
     "read_observations_from_frame",
     "prepare_model_data",

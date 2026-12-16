@@ -30,6 +30,7 @@ from pyrenew.modeldata import (
     prepare_model_data,
     read_observations_from_frame,
 )
+from pyrenew.modeldata.arviz import _to_datatree
 from pyrenew.observation import (
     HierarchicalNormalNoise,
     NegativeBinomialNoise,
@@ -91,13 +92,15 @@ def test_fit_with_unavailable_reports(
     )
     for gradient in jax.tree.leaves(model.mcmc.last_state.z_grad):
         assert np.all(np.isfinite(gradient))
-    request = data.for_output(end_date="2026-01-09")
+    request = data.prepare_prediction(end_date="2026-01-09")
     samples = model.posterior_predictive(
         rng_key=jax.random.key(43),
         numpyro_predictive_args={"return_sites": request.return_sites},
         **request.model_kwargs,
     )
-    result = request.to_datatree(posterior=model.mcmc, predictions=samples)
+    result = _to_datatree(
+        data, prediction=request, posterior=model.mcmc, predictions=samples
+    )
     unavailable = result["predictions"]["counts_predicted"].sel(
         date=["2026-01-06", "2026-01-07"]
     )
@@ -247,7 +250,7 @@ def test_count_fit_predict(
         mcmc_args={"progress_bar": False},
         **data.model_kwargs,
     )
-    request = data.for_output(end_date=end)
+    request = data.prepare_prediction(end_date=end)
     assert request.model_kwargs["n_days_post_init"] == predict_days
     extra = ("latent_infections", "latent_infections_by_subpop")
     if build is hospital_ed:
@@ -257,7 +260,9 @@ def test_count_fit_predict(
         numpyro_predictive_args={"return_sites": request.return_sites + extra},
         **request.model_kwargs,
     )
-    result = request.to_datatree(posterior=model.mcmc, predictions=samples)
+    result = _to_datatree(
+        data, prediction=request, posterior=model.mcmc, predictions=samples
+    )
     assert result.attrs["prediction_end"] == end.isoformat()
     fitted = model.mcmc.get_samples()
     n_training = len(data.daily_dates)
@@ -441,7 +446,7 @@ def test_measurement_fit_predict() -> None:
         mcmc_args={"progress_bar": False},
         **data.model_kwargs,
     )
-    request = data.for_output(end_date=end)
+    request = data.prepare_prediction(end_date=end)
     samples = model.posterior_predictive(
         rng_key=jax.random.key(43),
         numpyro_predictive_args={
@@ -449,7 +454,9 @@ def test_measurement_fit_predict() -> None:
         },
         **request.model_kwargs,
     )
-    result = request.to_datatree(posterior=model.mcmc, predictions=samples)
+    result = _to_datatree(
+        data, prediction=request, posterior=model.mcmc, predictions=samples
+    )
     noisy = result["predictions"]["wastewater_obs"]
     future_noisy = noisy.where(
         noisy.wastewater_row_date > np.datetime64(data.training_end), drop=True

@@ -12,12 +12,16 @@ to run tests with 32-bit floats.
 
 from collections.abc import Callable
 from math import log10
+from unittest.mock import Mock
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 import numpyro.distributions as dist
 import pytest
 from jax.typing import ArrayLike
+from numpy.typing import NDArray
+from numpyro.infer import MCMC
 
 from pyrenew.deterministic import DeterministicPMF, DeterministicVariable
 from pyrenew.latent import (
@@ -1068,3 +1072,34 @@ def modeldata_measurement_model(
         log10_scale=log10(500.0),
     )
     return model
+
+
+@pytest.fixture
+def posterior_factory() -> Callable[..., MCMC]:
+    """Supply retained samples without fitting; integration tests exercise real MCMC.
+
+    Returns
+    -------
+    Callable[..., MCMC]
+        Factory for mock fitted-sample providers.
+    """
+
+    def make(samples: dict[str, NDArray] | None = None) -> MCMC:
+        """Build a fitted-sample provider with two chains and three retained draws.
+
+        Returns
+        -------
+        MCMC
+            Mock MCMC object returning the supplied samples.
+        """
+        posterior = Mock(spec=MCMC)
+        posterior.get_samples.return_value = (
+            {"parameter": np.arange(6).reshape(2, 3)} if samples is None else samples
+        )
+        posterior.get_extra_fields.return_value = {
+            "diverging": np.zeros((2, 3), dtype=bool)
+        }
+        posterior.sampler = Mock(_max_tree_depth=3, model=None)
+        return posterior
+
+    return make

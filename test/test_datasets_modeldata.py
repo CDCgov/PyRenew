@@ -116,7 +116,7 @@ def test_example_modeldata_preparation(
     assert last_week["value"].item() == tables["hospital"]["hospital_admissions"][-1]
     assert last_week["used_in_likelihood"].item()
 
-    request = data.for_output(end_date="2026-04-11")
+    request = data.prepare_prediction(end_date="2026-04-11")
     assert request.model_kwargs["ed"]["right_truncation_offset"] is None
     hospital_targets = request.output_rows.filter(
         (pl.col("observation") == "hospital") & (pl.col("quantity") == "expected")

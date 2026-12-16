@@ -331,7 +331,7 @@ def test_shared_window_and_partial_week_prediction(
     assert data.aligned_observations["used_in_likelihood"].sum() == 3
     np.testing.assert_array_equal(data.model_kwargs["counts"]["obs"], [3])
     np.testing.assert_array_equal(data.model_kwargs["monday"]["obs"], [4])
-    request = data.for_output(end_date="2026-01-17")
+    request = data.prepare_prediction(end_date="2026-01-17")
     counts = request.output_rows.filter(
         (pl.col("observation") == "counts")
         & (pl.col("quantity") == "posterior_predictive")
@@ -496,7 +496,7 @@ def test_weekly_calendar_boundaries(
     assert prepared.training_start == date.fromisoformat(start)
     assert prepared.training_end == date.fromisoformat(end)
     np.testing.assert_array_equal(prepared.model_kwargs["counts"]["obs"], [3, 4])
-    request = prepared.for_output(end_date=end)
+    request = prepared.prepare_prediction(end_date=end)
     assert request.output_rows["period_end"].to_list() == [
         date.fromisoformat(day) for day in dates for _ in range(2)
     ]

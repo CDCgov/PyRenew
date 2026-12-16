@@ -20,7 +20,7 @@ from pyrenew.deterministic import DeterministicVariable
 from pyrenew.latent import RandomWalk, WeeklyTemporalProcess
 from pyrenew.model import MultiSignalModel
 from pyrenew.modeldata import ObservationData, prepare_model_data
-from pyrenew.modeldata.arviz import _sample_stats
+from pyrenew.modeldata.arviz import _sample_stats, _to_datatree
 
 
 @pytest.mark.integration
@@ -60,12 +60,36 @@ def test_multichain_thinned_conversion(
         },
         **data.model_kwargs,
     )
-    output = data.for_output(end_date="2026-01-25")
+    output = data.prepare_prediction(end_date="2026-01-25")
     samples = model.posterior_predictive(
         rng_key=jax.random.key(20),
         numpyro_predictive_args={"return_sites": output.return_sites},
         **output.model_kwargs,
     )
+    predicted = model.predict(data, rng_key=jax.random.key(20), end_date="2026-01-25")
+    selected = model.predict(
+        data,
+        rng_key=jax.random.key(20),
+        end_date="2026-01-25",
+        posterior_sites=["latent_infections"],
+        prediction_sites=["counts_obs", "asc_counts_weekly"],
+    )
+    for group, sites in (
+        ("posterior", ["latent_infections"]),
+        ("predictions", ["counts_obs", "asc_counts_weekly"]),
+    ):
+        assert set(selected[group].data_vars) == set(sites)
+        for site in sites:
+            xr.testing.assert_identical(
+                selected[group][site],
+                predicted[group][site].drop_vars(
+                    [
+                        name
+                        for name in predicted[group][site].coords
+                        if name not in selected[group][site].coords
+                    ]
+                ),
+            )
     executions = []
     original_model = model.mcmc.sampler.model
 
@@ -83,7 +107,11 @@ def test_multichain_thinned_conversion(
     monkeypatch.setattr(model.mcmc.sampler, "_model", counted_model)
     get_samples = Mock(wraps=model.mcmc.get_samples)
     monkeypatch.setattr(model.mcmc, "get_samples", get_samples)
-    result = output.to_datatree(posterior=model.mcmc, predictions=samples)
+    result = _to_datatree(
+        data, prediction=output, posterior=model.mcmc, predictions=samples
+    )
+    xr.testing.assert_equal(predicted, result)
+    assert predicted.attrs == result.attrs
     assert not executions
     get_samples.assert_called_once_with(group_by_chain=True)
     assert result["posterior"].sizes["chain"] == 2
@@ -118,9 +146,23 @@ def test_multichain_thinned_conversion(
     assert not summary.empty
     azp.plot_trace(result, var_names=[parameter], backend="matplotlib")
     plt.close("all")
-    fitted_only = output.to_datatree(posterior=model.mcmc)
+    fitted_only = model.to_datatree(data)
+    for group in fitted_only.children:
+        xr.testing.assert_identical(
+            fitted_only[group].to_dataset().assign_attrs(created_at=None),
+            result[group].to_dataset().assign_attrs(created_at=None),
+        )
     assert "predictions" not in fitted_only.children
     assert "prediction_end" not in fitted_only.attrs
+    initialized = model.to_datatree(data, include_initialization=True)
+    assert initialized["posterior"].sizes["history_date"] == len(data.daily_dates)
+    selected_fit = model.to_datatree(data, posterior_sites=["latent_infections"])
+    xr.testing.assert_identical(
+        selected_fit["posterior"]["latent_infections"],
+        result["posterior"]["latent_infections"].drop_vars(
+            "counts_predicted__used_in_likelihood", errors="ignore"
+        ),
+    )
     assert not executions
 
 

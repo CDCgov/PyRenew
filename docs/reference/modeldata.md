@@ -7,15 +7,17 @@ Both fitting and prediction receive it through `model_kwargs`; extending the pre
 Sampler settings and random keys remain separate execution arguments.
 
 `ObservationData` and `SubpopulationData` are immutable inputs.
-Prepared `ModelData` and `ModelOutputData` metadata is also immutable: observation settings, dates, and labels retain their prepared values even if the configured model changes later.
-Prepare new data before fitting or predicting with a changed model.
+Prepared `ModelData` and `PredictionData` metadata is also immutable: observation settings, dates, and labels retain their prepared values even if the configured model changes later.
+Changes to the model's statistical configuration require preparing matching data and fitting again.
 The `model_kwargs` and `sensor_labels` properties return fresh dictionaries, including fresh dictionaries for each observation's arguments.
 The `aligned_observations` and `output_rows` properties return independently editable tables.
 Editing these returned objects does not change the preparation; immutable arrays and column buffers are shared where possible to avoid copying their data.
 
 [prepare_model_data()](modeldata.md#pyrenew.modeldata.prepare_model_data) describes the fitting window, reporting availability, and treatment of missing or excluded observations.
-[ModelData.for_output()](modeldata.md#pyrenew.modeldata.ModelData.for_output) prepares output dates and predictive arguments; its optional endpoint defaults to the fitting endpoint.
-[ModelOutputData](modeldata.md#pyrenew.modeldata.ModelOutputData) describes how fitting and prediction dates are retained separately, and [to_datatree()](modeldata.md#pyrenew.modeldata.ModelOutputData.to_datatree) exports fitted samples and supplied predictions as an ArviZ DataTree.
+[ModelData.prepare_prediction()](modeldata.md#pyrenew.modeldata.ModelData.prepare_prediction) prepares output dates and predictive arguments; its optional endpoint defaults to the fitting endpoint.
+[PredictionData](modeldata.md#pyrenew.modeldata.PredictionData) holds prediction targets and arguments for inspection or lower-level sampling.
+[MultiSignalModel.to_datatree()](model.md#pyrenew.model.MultiSignalModel.to_datatree) returns fitted results, and [MultiSignalModel.predict()](model.md#pyrenew.model.MultiSignalModel.predict) generates labeled predictions.
+Neither preparation object contains samples or provides a conversion method.
 For a complete fitting and forecasting example, see [Observation Dates and the Model Timeline](../tutorials/observation_data_dates.md).
 
 ## Interpreting calendar dates
@@ -41,22 +43,15 @@ For the distinction between raw period deviations and centered daily deviations,
 ## Exporting results
 
 ```python
-output = data.for_output()
-results = output.to_datatree(posterior=model.mcmc)
+results = model.to_datatree(data)
 ```
 
 This exports `posterior`, `sample_stats`, and `observed_data` without generating predictions.
 Conversion reads retained samples and diagnostics without executing the fitted model.
-For forecasts, pass predictive arrays produced using the same request:
+For forecasts, supply the endpoint and a random key:
 
 ```python
-output = data.for_output(end_date="2026-04-11")
-samples = model.posterior_predictive(
-    rng_key=key,
-    numpyro_predictive_args={"return_sites": output.return_sites},
-    **output.model_kwargs,
-)
-results = output.to_datatree(posterior=model.mcmc, predictions=samples)
+results = model.predict(data, rng_key=key, end_date="2026-04-11")
 infections = results["predictions"]["latent_infections"]
 interval = infections.sel(date=slice("2026-03-31", "2026-04-11")).quantile(
     [0.05, 0.5, 0.95], dim=("chain", "draw")
@@ -67,13 +62,67 @@ Fitted samples retain their fitting dates, and prediction dates extend through t
 Each group keeps its own coordinates.
 Both sample groups retain separate `chain` and `draw` dimensions, including when fitting uses thinning.
 Unrecognized sample sites retain integer coordinates for diagnostics.
-`return_sites` includes described latent, ascertainment, and observation outputs; conversion also accepts subsets and additional sites.
+Predictions cover the fitting period and extend through the inclusive endpoint; omitting `end_date` uses the fitting endpoint.
+Both methods require retained fitted samples and raise `ValueError` for a missing, unrun, or empty fit.
+Supply the `ModelData` used for the current fit.
+Site names and shapes are checked, but the methods cannot verify that those data were used for fitting.
+
+To inspect prediction targets before sampling:
+
+```python
+prediction = data.prepare_prediction(end_date="2026-04-11")
+prediction.output_rows
+```
+
+`PredictionData.model_kwargs` and `return_sites` remain available for `model.posterior_predictive()`.
+The main path to labeled results is `model.predict(data, ...)`.
+
+## Selecting returned quantities
+
+Both methods accept `posterior_sites`; `predict()` also accepts `prediction_sites`:
+
+```python
+results = model.predict(
+    data,
+    rng_key=key,
+    end_date="2026-04-11",
+    posterior_sites=["ed_prop_already_reported"],
+    prediction_sites=["hospital_obs", "ed_obs", "wastewater_obs"],
+)
+```
+
+Use exact NumPyro site names.
+None includes all available sites, an explicit sequence includes those sites, and an empty sequence includes no sample variables in that group while retaining chain and draw coordinates.
+Bare strings are rejected, and absent names raise `ValueError`.
+Additional fitted sites without prepared labels remain selectable with integer event coordinates.
+`include_initialization=False` still excludes initialization-only trajectories even when their names are explicitly requested.
+
+Selection affects returned quantities after sampling.
+It avoids converting and labeling unwanted arrays, but does not change MCMC collection or predictive sampling, reduce sampler memory, or promise faster sampling.
+`predict()` always uses the complete prepared `return_sites`, even when `prediction_sites=[]`.
+Use `to_datatree()` to examine the fit without predicting.
+All original observations and available sampler diagnostics remain included.
+Selected observations retain their validity flags even when the expected-value outputs used to calculate those flags are omitted.
+
+## Observation values and flags
 
 `observed_data` retains original supplied values, including missing values, actual zeros, and reporting-excluded observations.
 Irregular observation rows retain their dates, population and sensor labels, and source-row indices, even when fitting omitted those rows.
 Use `<site>__used_in_likelihood` to select fitting observations; it is also attached to expected signals and generated observations.
 Use `<site>__valid` to exclude generated count placeholders where expectations were unavailable.
 These flags have different meanings: a fully reported prediction can be valid even when its corresponding observation was excluded from fitting.
+
+Within each group, xarray shares coordinates among variables with matching dimensions.
+Retrieving one variable may therefore expose flags named for another variable; DataFrame exports can include those extra columns too.
+Use the flags named for the variable being analyzed:
+
+```python
+counts = results["predictions"]["ed_obs"]
+valid_counts = counts.where(counts.coords["ed_obs__valid"])
+```
+
+Selecting fewer output sites can remove other variables' flags from the coordinate list without changing the selected variable's values or its own flags.
+Shared coordinate labels are checked before each group is assembled, and fitting and prediction calendars remain separate between groups.
 
 Observation predictions describe either an expected signal (`quantity="expected"`) or a generated observation (`quantity="posterior_predictive"`).
 Fitted count expectations retain reporting adjustment; predictions are fully reported.

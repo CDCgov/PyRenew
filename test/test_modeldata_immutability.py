@@ -45,9 +45,9 @@ def test_observation_settings_are_retained(
         },
         population_size=1000,
     )
-    first = data.for_output(end_date="2026-01-24")
+    first = data.prepare_prediction(end_date="2026-01-24")
     setattr(model.observations["counts"], setting, value)
-    second = data.for_output(end_date="2026-01-24")
+    second = data.prepare_prediction(end_date="2026-01-24")
     assert first.return_sites == second.return_sites
     assert first.output_rows.equals(second.output_rows)
     assert first._prediction_site_coordinates == second._prediction_site_coordinates
@@ -69,7 +69,7 @@ def test_prepared_metadata_and_public_copies(
         {"counts": ObservationData(["2026-01-04"], [1])},
         population_size=1000,
     )
-    output = data.for_output(end_date="2026-01-05")
+    output = data.prepare_prediction(end_date="2026-01-05")
     for prepared in (data, output):
         with pytest.raises(FrozenInstanceError):
             prepared.training_start = date(2000, 1, 1)
@@ -90,7 +90,7 @@ def test_prepared_metadata_and_public_copies(
         assert prepared.sensor_labels["counts"] == ()
         with pytest.raises(TypeError):
             prepared._model_kwargs["counts"]["obs"] = None
-    later_output = data.for_output(end_date="2026-01-06")
+    later_output = data.prepare_prediction(end_date="2026-01-06")
     assert later_output.population_size == 1000
     assert later_output.model_kwargs["population_size"] == 1000
     first = data.model_kwargs["counts"]["obs"]
@@ -121,11 +121,11 @@ def test_measurement_arguments_and_labels_are_isolated(
         population_size=1000,
         subpopulations=SubpopulationData([("A", 0.4), ("B", 0.6)]),
     )
-    first = data.for_output(end_date="2026-01-05")
+    first = data.prepare_prediction(end_date="2026-01-05")
     data.sensor_labels["measure"] = ("changed",)
     model.observations["measure"].name = "changed"
     model.observations.clear()
-    second = data.for_output(end_date="2026-01-05")
+    second = data.prepare_prediction(end_date="2026-01-05")
     assert first.sensor_labels == second.sensor_labels
     assert first._prediction_site_coordinates == second._prediction_site_coordinates
     assert first.output_rows.equals(second.output_rows)
