@@ -213,7 +213,8 @@ def test_coordinates_match_execution(
             daily_site = site.removesuffix(suffix)
             expanded = _expand_by_dates(values[site], record, daily[3:])
             if daily_site == "subpop_deviations":
-                expanded -= expanded.mean(axis=1, keepdims=True)
+                np.testing.assert_allclose(values[site].sum(axis=-1), 0, atol=1e-12)
+                assert "Zero-sum" in dict(record.attributes)["description"]
             np.testing.assert_allclose(expanded, values[f"{prefix}::{daily_site}"])
         assert not any(
             site.endswith("_state") or "decentered" in site for site in coordinates
