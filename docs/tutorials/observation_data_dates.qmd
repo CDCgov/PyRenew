@@ -123,7 +123,7 @@ For fitting, we supply the available observations and their dates.
 For prediction, we specify how far the model timeline should extend.
 This tutorial shows how to prepare inputs and work with dated outputs when observation data have different frequencies, cover different periods, and include incompletely reported counts.
 
-## Workflow:  from observations to forecasts
+## Workflow: from observations to forecasts
 
 The workflow begins with a configured model and a dictionary of `ObservationData` objects, one for each observation source.
 `prepare_model_data()` returns the `ModelData` object whose inputs we pass to the model for fitting:
@@ -184,7 +184,7 @@ If we want to inspect prediction targets first, `data.prepare_prediction(end_dat
 
 The rest of this tutorial works through these steps using observation data with different frequencies, date coverage, and reporting completeness.
 
-## Example model and data:  3 signals, 3 months
+## Example model and data: 3 signals, 3 months
 
 For this example we use a preconfigured model with three observation processes:
 
