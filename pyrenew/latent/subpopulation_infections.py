@@ -24,6 +24,7 @@ from pyrenew.latent.temporal_processes import (
     TemporalProcess,
     _period_outputs,
     _TemporalOutput,
+    _zero_sum_deviations,
 )
 from pyrenew.math import r_approx_from_R
 from pyrenew.metaclass import RandomVariable
@@ -39,9 +40,9 @@ class BaseSubpopulationInfections(BaseLatentInfectionProcess):
     a deviation, and the deviations sum to zero on each day, so the
     baseline is the geometric mean of the subpopulation values.
 
-    Recorded weekly/coarse deviations contain raw process values. The daily
-    ``subpop_deviations`` output subtracts their unweighted mean across
-    subpopulations at each date.
+    Recorded weekly/coarse and daily ``subpop_deviations`` outputs contain
+    zero-sum deviations obtained by transforming K - 1 independent coordinates
+    into K subpopulation values.
 
     The starting log $\mathcal{R}(t)$ and the initial infections are each
     either one value for all subpopulations or one value per subpopulation.
@@ -94,7 +95,11 @@ class BaseSubpopulationInfections(BaseLatentInfectionProcess):
         baseline_rt_process
             Temporal process for baseline $\\mathcal{R}(t)$ dynamics
         subpop_rt_deviation_process
-            Temporal process for subpopulation deviations
+            AR1, DifferencedAR1, or RandomWalk for subpopulation deviations,
+            optionally wrapped in WeeklyTemporalProcess or StepwiseTemporalProcess.
+            Autoregressive coefficients and innovation scales must be shared
+            scalars. Both state and innovation parameterizations are supported.
+            Samples K - 1 coordinates to produce K zero-sum deviations.
         log_rt_time_0_rv
             Log reproduction number on the first post-initialization day.
             Returns either a scalar, one value for all
@@ -133,7 +138,9 @@ class BaseSubpopulationInfections(BaseLatentInfectionProcess):
 
         if subpop_rt_deviation_process is None:
             raise ValueError("subpop_rt_deviation_process is required")
-        self.subpop_rt_deviation_process = subpop_rt_deviation_process
+        self.subpop_rt_deviation_process = _zero_sum_deviations(
+            subpop_rt_deviation_process
+        )
 
     def _time_outputs(self, *, first_day_dow: int) -> tuple[_TemporalOutput, ...]:
         """Describe the dated outputs produced by this infection model.
@@ -142,8 +149,8 @@ class BaseSubpopulationInfections(BaseLatentInfectionProcess):
         -------
         tuple[_TemporalOutput, ...]
             Infection history, initialization, and daily and period Rt outputs.
-            Period deviations are raw; daily deviations have their unweighted
-            mean across subpopulations subtracted at each date.
+            Period and daily deviations both sum to zero across subpopulations
+            at each date.
         """
         return (
             *super()._time_outputs(first_day_dow=first_day_dow),
@@ -172,7 +179,7 @@ class BaseSubpopulationInfections(BaseLatentInfectionProcess):
                     "rt_dates",
                     "subpopulation",
                     description=(
-                        "Log Rt deviation centered by the unweighted population mean; dimensionless."
+                        "Zero-sum subpopulation log Rt deviation; dimensionless."
                         if site == "subpop_deviations"
                         else "Subpopulation reproduction number; dimensionless."
                     ),
@@ -188,7 +195,7 @@ class BaseSubpopulationInfections(BaseLatentInfectionProcess):
             *_period_outputs(
                 self.subpop_rt_deviation_process,
                 name_prefix="subpop_deviations",
-                description="Raw subpopulation log Rt deviation before centering; dimensionless.",
+                description="Zero-sum subpopulation log Rt deviation; dimensionless.",
                 population_dimension="subpopulation",
                 first_day_dow=first_day_dow,
             ),
@@ -402,7 +409,7 @@ class BaseSubpopulationInfections(BaseLatentInfectionProcess):
         )
         require_shape(log_rt_baseline, (n_days_post_init, 1), "baseline_rt_process")
 
-        deviations_raw = self.subpop_rt_deviation_process.sample(
+        deviations = self.subpop_rt_deviation_process.sample(
             n_timepoints=n_days_post_init,
             n_processes=pop.n_subpops,
             initial_value=deviations_start,
@@ -410,14 +417,10 @@ class BaseSubpopulationInfections(BaseLatentInfectionProcess):
             first_day_dow=first_day_dow,
         )
         require_shape(
-            deviations_raw,
+            deviations,
             (n_days_post_init, pop.n_subpops),
             "subpop_rt_deviation_process",
         )
-
-        # Sum-to-zero constraint ensures identifiability
-        mean_deviation = jnp.mean(deviations_raw, axis=1, keepdims=True)
-        deviations = deviations_raw - mean_deviation
 
         log_rt_subpop = log_rt_baseline + deviations
         rt_subpop = jnp.exp(log_rt_subpop)
@@ -480,6 +483,7 @@ class SubpopulationInfections(BaseSubpopulationInfections):
     infections in one subpopulation do not depend on infections in any other.
 
     Mathematical form:
+
     - Baseline $\mathcal{R}(t)$: log[R_baseline(t)] ~ TemporalProcess
     - Subpopulation $\mathcal{R}(t)$: log R_k(t) = log[R_baseline(t)] + delta_k(t)
     - Deviations: delta_k(t) ~ TemporalProcess with sum-to-zero constraint
@@ -564,7 +568,11 @@ class SubpopulationInfections(BaseSubpopulationInfections):
         baseline_rt_process
             Temporal process for baseline $\\mathcal{R}(t)$ dynamics
         subpop_rt_deviation_process
-            Temporal process for subpopulation deviations
+            AR1, DifferencedAR1, or RandomWalk for subpopulation deviations,
+            optionally wrapped in WeeklyTemporalProcess or StepwiseTemporalProcess.
+            Autoregressive coefficients and innovation scales must be shared
+            scalars. Both state and innovation parameterizations are supported.
+            Samples K - 1 coordinates to produce K zero-sum deviations.
         log_rt_time_0_rv
             Log reproduction number on the first post-initialization day.
             Returns either a scalar, one value for all
