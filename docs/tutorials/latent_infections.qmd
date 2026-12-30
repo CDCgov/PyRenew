@@ -149,13 +149,13 @@ gi_df = pd.DataFrame({"day": days, "probability": np.array(gen_int_pmf)})
 
 The generation interval length determines the minimum initialization period: with a $G$-point generation interval distribution, the renewal equation at time $0$ needs an infection-history vector long enough to supply the previous $G$ infection values used in the convolution.
 
-### Initial Conditions: `I0` and `log_rt_time_0`
+### Initial Conditions: `I0_rv` and `log_rt_time_0_rv`
 
 These two parameters jointly define the infection history before the observation period begins.
 Understanding their interaction requires knowing how the latent infections process initializes the renewal equation.
 
 **Exponential initialization.** The renewal equation at time $0$ needs a vector of recent infections to convolve with the generation interval.
-The latent infections process constructs this initialization vector by growing or declining exponentially from `I0`.
+The latent infections process constructs this initialization vector by growing or declining exponentially from `I0_rv`.
 Let $\tau = 0, 1, \ldots, n_{\text{init}} - 1$ index positions in the initialization vector, where $\tau = 0$ is the earliest time point and $\tau = n_{\text{init}} - 1$ is the time point immediately before the observation period begins.
 Array position `tau` corresponds to day `t = tau - n_init`; position 0 is day `-n_init`.
 Then:
@@ -168,12 +168,12 @@ $$
 where $r$ is the asymptotic growth rate implied by the reproduction number on day 0, `exp(log_rt_time_0)`, and the generation interval.
 The function `r_approx_from_R` converts that reproduction number and the generation interval into $r$ using Newton's method.
 
-- **The level is set by `I0`**.</br> `I0` is new infections per resident on the first day of the initialization period, $n_{\text{init}}$ days before the observation period starts.
+- **The level is set by `I0_rv`**.</br> `I0_rv` is new infections per resident on the first day of the initialization period, $n_{\text{init}}$ days before the observation period starts.
   It sets the scale of the entire initialization vector: $I_{\text{init}}(0) = I_0$, with subsequent entries growing or declining exponentially toward $t = 0$.
 
-- **The shape is set by `log_rt_time_0`**.<br> Its sampled value is the exact first log Rt for `AR1`, `DifferencedAR1`, and `RandomWalk`, and it determines the exponential growth rate $r$ used to construct the initialization vector.
-  When `log_rt_time_0 = 0`, $r = 0$ and the initialization vector is flat at level `I0`.
-  When `log_rt_time_0 > 0`, the initialization curve grows exponentially; when `log_rt_time_0 < 0`, it declines.
+- **The shape is set by `log_rt_time_0_rv`**.<br> Its sampled value is the exact first log Rt for `AR1`, `DifferencedAR1`, and `RandomWalk`, and it determines the exponential growth rate $r$ used to construct the initialization vector.
+  When `log_rt_time_0_rv = 0`, $r = 0$ and the initialization vector is flat at level `I0_rv`.
+  When `log_rt_time_0_rv > 0`, the initialization curve grows exponentially; when `log_rt_time_0_rv < 0`, it declines.
 
 The sampled Rt process starts on day 0, the first day of data.
 Its first value determines both initialization growth and the first renewal calculation.
@@ -275,7 +275,7 @@ The innovation parameterization can improve sampling when scales are inferred, a
 
 To evaluate what a given process implies, we use **prior predictive checks**: drawing many samples from the model *before seeing any data* and examining the distribution of trajectories.
 A single sample tells you little (the trajectory depends on the random seed), but the envelope of many samples reveals the structural constraints built into the process.
-We set `log_rt_time_0 = 0.5` and `I0 = 0.001` to represent a growing epidemic.
+We set `log_rt_time_0_rv = 0.5` and `I0_rv = 0.001` to represent a growing epidemic.
 All three processes start at exactly 0.5 on day 0, giving Rt approximately 1.65 there.
 The plots below start at day 0, so every trajectory begins at that supplied value.
 Variance accumulates only through subsequent transitions.
