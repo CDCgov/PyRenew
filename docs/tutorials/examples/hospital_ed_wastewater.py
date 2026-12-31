@@ -118,18 +118,18 @@ def build_hospital_ed_wastewater_model() -> MultiSignalModel:
     baseline_innovation_sd_rv = DistributionalVariable(
         "eta_sd", dist.TruncatedNormal(0.15, 0.05, low=0)
     )
-    subpopulation_autoreg_rv = DistributionalVariable(
-        "deviation_autoreg", dist.Beta(8, 2)
-    )
-    subpopulation_innovation_sd_rv = DistributionalVariable(
-        "deviation_innovation_sd", dist.LogNormal(jnp.log(0.05), 0.5)
-    )
     baseline_rt_process = WeeklyTemporalProcess(
         RandomWalk(
             innovation_sd_rv=baseline_innovation_sd_rv,
             parameterization="innovation",
         ),
         start_dow=MMWR_WEEK,
+    )
+    subpopulation_autoreg_rv = DistributionalVariable(
+        "deviation_autoreg", dist.Beta(8, 2)
+    )
+    subpopulation_innovation_sd_rv = DistributionalVariable(
+        "deviation_innovation_sd", dist.LogNormal(jnp.log(0.05), 0.5)
     )
     subpopulation_rt_process = WeeklyTemporalProcess(
         AR1(
