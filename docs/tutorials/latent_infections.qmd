@@ -50,9 +50,6 @@ from pyrenew.deterministic import DeterministicPMF, DeterministicVariable
 from pyrenew.randomvariable import DistributionalVariable
 ```
 
-Temporal process parameters are `RandomVariable`s.
-This tutorial uses `DeterministicVariable` wrappers to compare fixed hyperparameter choices; choosing priors for these parameters is a separate modeling decision.
-
 ## Overview
 
 In infectious disease modeling, the true number of new infections at each time point is not directly observed.
@@ -96,16 +93,15 @@ PyRenew provides two latent infection classes:
 3. Value for $\log(\mathcal{R}(0))$ on day 0 (`log_rt_time_0_rv`)
 4. A temporal process for $\mathcal{R}(t)$ dynamics (`single_rt_process`)
 
-All inputs are **RandomVariables**, a quantity that is either known (observed, conditioned on) or unknown (to be inferred).
-See [PyRenew's RandomVariable abstract base class](random_variables.md).
-In this tutorial, we use `DeterministicVariable` and `DeterministicPMF` (fixed values) for illustration.
-In real inference, you would use `DistributionalVariable` with priors for quantities you want to estimate:
+In this tutorial, we use `DeterministicVariable` and `DeterministicPMF` to supply fixed input values.
+Use `DistributionalVariable` to assign a prior to a quantity you want to estimate; quantities treated as known can remain fixed.
+See the [RandomVariables tutorial](random_variables.md) for background.
 
 ```python
-# Fixed value (for illustration)
+# Fixed value
 I0_rv = DeterministicVariable("I0", 0.001)
 
-# With a prior (for inference)
+# With a prior
 I0_rv = DistributionalVariable("I0", dist.Beta(1, 1000))
 ```
 
@@ -275,6 +271,9 @@ The innovation parameterization can improve sampling when scales are inferred, a
 
 To evaluate what a given process implies, we use **prior predictive checks**: drawing many samples from the model *before seeing any data* and examining the distribution of trajectories.
 A single sample tells you little (the trajectory depends on the random seed), but the envelope of many samples reveals the structural constraints built into the process.
+We hold the initial conditions and each process's hyperparameters fixed to illustrate how the temporal processes behave.
+The trajectories remain random: repeated samples show the variation produced by each process at those settings.
+
 We set `log_rt_time_0_rv = 0.5` and `I0_rv = 0.001` to represent a growing epidemic.
 All three processes start at exactly 0.5 on day 0, giving $\mathcal{R}(0) \approx 1.65$.
 The plots below start at day 0, so every trajectory begins at that supplied value.
