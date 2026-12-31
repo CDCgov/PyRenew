@@ -48,9 +48,6 @@ from pyrenew.latent import (
 from pyrenew.deterministic import DeterministicPMF, DeterministicVariable
 ```
 
-Temporal process parameters are `RandomVariable`s.
-This tutorial uses `DeterministicVariable` wrappers to keep those hyperparameters fixed.
-
 ## Overview
 
 `SubpopulationInfections` extends the renewal model to a population composed of $K$ subpopulations, each with its own latent infection trajectory.
@@ -132,7 +129,7 @@ See [Latent Infections](latent_infections.md) for that background.
 
 - **`gen_int_rv`**: Generation interval distribution $w_\tau$
 - **`I0_rv`**: New infections per capita on day `-n_init`, before observations begin (shared by default across subpopulations, but can be specified per subpopulation)
-- **`log_rt_time_0_rv`**: Value of $\log \mathcal{R}(t)$ on day 0, either one value shared by all subpopulations or one value per subpopulation
+- **`log_rt_time_0_rv`**: Value of $\log \mathcal{R}_k(0)$ on day 0; a scalar supplies the same value to every subpopulation, or an array supplies one value per subpopulation
 
 ### Temporal processes
 
@@ -160,12 +157,9 @@ This allows a single model specification to be reused across different jurisdict
 
 ### Random variables
 
-As in other PyRenew models, all inputs are specified as `RandomVariable`s:
-
-- `DeterministicVariable` and `DeterministicPMF` for fixed values (used in this tutorial)
-- `DistributionalVariable` for parameters with priors (used in inference)
-
-In practice, the temporal processes and initial conditions are typically given prior distributions, allowing the model to infer both shared and subpopulation-specific transmission dynamics.
+We use `DeterministicVariable` and `DeterministicPMF` to supply fixed input values.
+Use `DistributionalVariable` to assign a prior to a quantity you want to estimate; quantities treated as known can remain fixed.
+See the [RandomVariables tutorial](random_variables.md) for background.
 
 ```{python}
 #| label: model-setup
@@ -185,7 +179,7 @@ rt_cap = 3.0
 
 print(f"Subpopulations: {n_subpops}")
 print(f"Population fractions: {np.array(subpop_fractions)}")
-print(f"Rt on day 0: {np.exp(log_rt_time_0):.2f}")
+print(f"Reproduction number on day 0: {np.exp(log_rt_time_0):.2f}")
 ```
 
 ```{python}
@@ -208,17 +202,17 @@ model = SubpopulationInfections(
 )
 ```
 
-To give each subpopulation its own starting $\mathcal{R}(t)$, `log_rt_time_0_rv` returns one value per subpopulation, in the order of `subpop_fractions`.
-With `AR1`, `DifferencedAR1`, or `RandomWalk` as the baseline and deviation processes, each subpopulation's initial $\log[\mathcal{R}(t)]$ is exactly its corresponding supplied value.
-The baseline starts at the mean of those $\log[\mathcal{R}(t)]$ values, and the deviations start at each value minus that mean.
+To give each subpopulation its own starting $\mathcal{R}_k(0)$, `log_rt_time_0_rv` returns one value per subpopulation, in the order of `subpop_fractions`.
+With `AR1`, `DifferencedAR1`, or `RandomWalk` as the baseline and deviation processes, each subpopulation's initial $\log \mathcal{R}_k(0)$ is exactly its corresponding supplied value.
+The initial log baseline, $\log \mathcal{R}_{\text{baseline}}(0)$, is the mean of those $\log \mathcal{R}_k(0)$ values, and the deviations start at each value minus that mean.
 These are starting values on day 0, when renewal process computation begins.
-Each subpopulation's first combined Rt also determines its exponential initialization curve; `I0` gives its new infections per capita on the first initialization day.
+Each subpopulation's initial $\mathcal{R}_k(0)$ also determines its exponential initialization curve; `I0` gives its new infections per capita on the first initialization day.
 The baseline and deviation processes sample `n_days_post_init` days from day 0, including any requested forecasts; this must be at least 1.
-Daily baseline, deviation, raw Rt, and adjusted Rt records have `n_days_post_init` rows, starting on day 0.
-Infections retain the initialization period, so Rt row `t` corresponds to infection row `n_init + t`.
+Daily baseline, deviation, raw $\mathcal{R}_k(t)$, and adjusted $\mathcal{R}_k(t)$ records have `n_days_post_init` rows, starting on day 0.
+Infections retain the initialization period, so row `t` of the $\mathcal{R}_k(t)$ records corresponds to infection row `n_init + t`.
 Initialization therefore adds no sampled states or innovations, and weekly records cover the observation window and any requested forecasts.
-The first recorded Rt week is the calendar week containing day 0; its start date may precede that day, but no initialization-only weeks are sampled.
-With infection feedback, initialization uses raw Rt; feedback begins with the first renewal calculation.
+The first recorded $\mathcal{R}(t)$ week is the calendar week containing day 0; its start date may precede that day, but no initialization-only weeks are sampled.
+With infection feedback, initialization uses raw $\mathcal{R}_k(0)$; feedback begins with the first renewal calculation.
 For calendar-aligned processes, pass `first_day_dow` as the weekday of day 0 (`0=Monday`, ..., `6=Sunday`).
 Both the baseline and deviation processes start on that day, at infection row `n_init`.
 
@@ -248,7 +242,7 @@ with numpyro.handlers.seed(rng_seed=42):
 
 first_day_rt = start_trace["SubpopulationInfections::rt_subpop"]["value"][0]
 print(f"exp(log_rt_time_0):  {np.round(np.exp(log_rt_time_0_by_subpop), 2)}")
-print(f"Rt on day 0: {np.round(np.array(first_day_rt), 2)}")
+print(f"Reproduction numbers on day 0: {np.round(np.array(first_day_rt), 2)}")
 ```
 
 ## The Sum-to-Zero Constraint
@@ -281,19 +275,19 @@ print(
 
 ## Choosing the Baseline Temporal Process
 
-The baseline process governs the jurisdiction-level trend in $\mathcal{R}(t)$.
+The baseline process governs the shared trajectory $\mathcal{R}_{\text{baseline}}(t)$.
 The same temporal process options apply as in `PopulationInfections` (see [Temporal Process Choice](latent_infections.md#temporal-process-choice)): AR(1) for mean reversion, DifferencedAR1 for persistent trends with stabilizing rate of change, RandomWalk for unconstrained drift.
 
 We use DifferencedAR1 with small `innovation_sd` for the baseline throughout this tutorial.
-The prior predictive for baseline $\mathcal{R}(t)$ behaves much like the corresponding `PopulationInfections` example, so we do not repeat that full comparison here.
+The prior predictive for $\mathcal{R}_{\text{baseline}}(t)$ behaves much like the corresponding `PopulationInfections` example, so we do not repeat that full comparison here.
 The focus of this tutorial is the deviation process and how it changes the spread of subpopulation trajectories around the baseline.
 
 The same high-level decision rules apply here:
 
   | If you believe...                                                     | Consider                          |
   | --------------------------------------------------------------------- | --------------------------------- |
-  | Jurisdiction-wide $\mathcal{R}(t)$ should stay near a long-run level  | `AR1` for the baseline            |
-  | Jurisdiction-wide $\mathcal{R}(t)$ may drift over the modeled horizon | `DifferencedAR1` for the baseline |
+  | $\mathcal{R}_{\text{baseline}}(t)$ should stay near a long-run level  | `AR1` for the baseline            |
+  | $\mathcal{R}_{\text{baseline}}(t)$ may drift over the modeled horizon | `DifferencedAR1` for the baseline |
   | Local differences should fade back toward the baseline                | `AR1` for deviations              |
   | Local differences can persist or accumulate                           | `RandomWalk` for deviations       |
 
@@ -307,12 +301,15 @@ Two parameters matter most when tuning these processes:
 ## Choosing the Deviation Temporal Process
 
 The deviation process controls how subpopulation $\mathcal{R}_k(t)$ values move relative to the baseline $\mathcal{R}_{\text{baseline}}(t)$, not the overall trend itself.
-With one starting $\log(\mathcal{R}(t))$ shared by all subpopulations, all three processes start at exactly zero deviation on day 0.
-With separate starting values, each deviation starts at its supplied $\log(\mathcal{R}(t))$ minus the mean across subpopulations.
+With the same starting $\log \mathcal{R}_k(0)$ for every subpopulation, all three processes start at exactly zero deviation on day 0.
+With separate starting values, each deviation starts at its supplied $\log \mathcal{R}_k(0)$ minus the mean across subpopulations.
 AR1's variance approaches a finite limit, while RandomWalk's variance grows without bound.
 The plots below start at day 0, so their first displayed deviations are exactly zero for the shared starting value used here.
 
 The key question: **are local differences transient or persistent?** This determines whether subpopulations quickly return to the baseline or can diverge and remain different over time.
+
+We hold the initial conditions and each process's hyperparameters fixed to illustrate how the deviation processes behave.
+The baseline and subpopulation trajectories remain random: repeated samples show the variation produced at those settings.
 
 ```{python}
 #| label: helpers
@@ -358,7 +355,7 @@ baseline_process = DifferencedAR1(
 ### AR(1) Deviations
 
 AR(1) deviations have **bounded variance**.
-In this example, the shared starting $\log(\mathcal{R}(t)$ makes every initial deviation exactly zero.
+In this example, the shared starting log reproduction number makes every initial deviation exactly zero.
 The autoreg coefficient controls how quickly a subpopulation's deviation is pulled back toward zero.
 Values near 1 produce slow pullback (local differences linger), values near 0 produce fast pullback (subpopulations snap back to the baseline).
 The prior interval widens from zero and approaches a stable width.
@@ -569,7 +566,7 @@ We compare two configurations: DifferencedAR1 baseline with AR(1) deviations, an
 #| label: pairs-rt-data
 
 def subpop_rt_df(samples, label):
-    """Build a long-format dataframe of subpopulation Rt trajectories."""
+    """Build a long-format dataframe of subpopulation reproduction number trajectories."""
     rt = samples["rt_subpop"]
     rt_base = samples["rt_baseline"]
     data = []
@@ -607,7 +604,7 @@ pairs_df = pd.concat(
 
 ```{python}
 #| label: fig-pairs-baseline
-#| fig-cap: 'Baseline $\mathcal{R}(t)$ trajectories are identical for both configurations (same process, same seed). The difference is in how subpopulations spread around this baseline.'
+#| fig-cap: 'Baseline $\mathcal{R}_{\text{baseline}}(t)$ trajectories are identical for both configurations (same process, same seed). The difference is in how subpopulations spread around this baseline.'
 
 baseline_df = pairs_df[pairs_df["subpop"] == "baseline"]
 (
@@ -617,8 +614,8 @@ baseline_df = pairs_df[pairs_df["subpop"] == "baseline"]
     + p9.coord_cartesian(ylim=(0, rt_cap))
     + p9.labs(
         x="Days",
-        y="Rt (baseline)",
-        title=r"Baseline $\mathcal{R}(t)$ (DifferencedAR1, autoreg=0.5, sd=0.01)",
+        y=r"$\mathcal{R}_{\mathrm{baseline}}(t)$",
+        title=r"Baseline $\mathcal{R}_{\mathrm{baseline}}(t)$ (DifferencedAR1, autoreg=0.5, sd=0.01)",
     )
     + theme_tutorial
 )
@@ -628,7 +625,7 @@ baseline_df = pairs_df[pairs_df["subpop"] == "baseline"]
 #| label: pairs-subpop-summary-data
 
 def baseline_vs_subpop_summary(samples, subpop_idx, label):
-    """Summarize baseline and one subpopulation's Rt across all prior draws."""
+    """Summarize baseline and one subpopulation's reproduction numbers across prior draws."""
     rt_base = samples["rt_baseline"]
     rt_sub = samples["rt_subpop"][:, :, subpop_idx]
     rows = []
@@ -681,7 +678,7 @@ subpop_summary = pairs_summary_df[pairs_summary_df["series"] == "subpop 0"]
 
 ```{python}
 #| label: fig-pairs-subpop
-#| fig-cap: 'Prior predictive bands for subpopulation 0''s $\mathcal{R}(t)$ (blue) overlaid on the shared baseline $\mathcal{R}_{\text{baseline}}(t)$ (black), under two deviation process choices. Each panel shows 50 subpopulation 0 trajectories (light blue lines), the 5–95% prior interval for subpopulation 0 (blue ribbon) and for the baseline (grey ribbon), and their medians (solid lines). The y-axis is log-scaled so that additive log-deviations appear as constant multiplicative widths. With AR(1) deviations (left), the additional deviation variance approaches a finite limit. With RandomWalk deviations (right), it continues to accumulate, widening the subpopulation band relative to the baseline.'
+#| fig-cap: 'Prior predictive bands for subpopulation 0''s $\mathcal{R}_0(t)$ (blue) overlaid on the shared baseline $\mathcal{R}_{\text{baseline}}(t)$ (black), under two deviation process choices. Each panel shows 50 subpopulation 0 trajectories (light blue lines), the 5–95% prior interval for subpopulation 0 (blue ribbon) and for the baseline (grey ribbon), and their medians (solid lines). The y-axis is log-scaled so that additive log-deviations appear as constant multiplicative widths. With AR(1) deviations (left), the additional deviation variance approaches a finite limit. With RandomWalk deviations (right), it continues to accumulate, widening the subpopulation band relative to the baseline.'
 
 (
     p9.ggplot()
@@ -722,7 +719,7 @@ subpop_summary = pairs_summary_df[pairs_summary_df["series"] == "subpop 0"]
     + p9.labs(
         x="Days",
         y=r"$\mathcal{R}(t)$ (log scale)",
-        title=r"Subpopulation 0 $\mathcal{R}(t)$ vs Baseline Under Two Deviation Process Choices",
+        title=r"Subpopulation 0 $\mathcal{R}_0(t)$ vs Baseline Under Two Deviation Process Choices",
     )
     + theme_tutorial
 )
@@ -730,7 +727,7 @@ subpop_summary = pairs_summary_df[pairs_summary_df["series"] == "subpop 0"]
 
 ```{python}
 #| label: fig-pairs-all-subpops
-#| fig-cap: 'All 6 subpopulation $\mathcal{R}(t)$ trajectories from a single prior draw, under both configurations. AR(1) deviations (left) keep subpopulations tightly bundled; RandomWalk deviations (right) allow them to spread apart.'
+#| fig-cap: 'All 6 subpopulation $\mathcal{R}_k(t)$ trajectories from a single prior draw, under both configurations. AR(1) deviations (left) keep subpopulations tightly bundled; RandomWalk deviations (right) allow them to spread apart.'
 
 single_draw_data = []
 for label, s in [
@@ -783,8 +780,8 @@ single_draw_df["config"] = pd.Categorical(
     + p9.coord_cartesian(ylim=(0, rt_cap))
     + p9.labs(
         x="Days",
-        y="Rt",
-        title=r"Single Prior Draw: Baseline (black) and Subpopulation $\mathcal{R}(t)$",
+        y=r"$\mathcal{R}(t)$",
+        title=r"Single Prior Draw: Baseline (black) and Subpopulation $\mathcal{R}_k(t)$",
         color="",
     )
     + theme_tutorial

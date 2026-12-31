@@ -102,111 +102,34 @@ def build_hospital_ed_wastewater_model() -> MultiSignalModel:
     MultiSignalModel
         A new model ready for observation-data preparation.
     """
-    # 1. Fixed assumptions, priors, and hyperpriors
 
     metadata = load_modeldata_example_metadata()
-    generation_interval_pmf = jnp.array([0.16, 0.32, 0.25, 0.14, 0.07, 0.04, 0.02])
-    hospital_delay_pmf = jnp.asarray(metadata["hospital"]["infection_to_event_pmf"])
-    ed_delay_pmf = jnp.asarray(metadata["ed"]["infection_to_event_pmf"])
-    ed_reporting_delay_pmf = jnp.asarray(metadata["ed"]["reporting_delay_pmf"])
-    shedding_pmf = jnp.asarray(metadata["wastewater"]["shedding_pmf"])
-    ml_per_person_per_day = 1000.0
 
+    # 1. Latent infection process fixed assumptions, priors, and hyperpriors
+
+    generation_interval_pmf = jnp.array([0.16, 0.32, 0.25, 0.14, 0.07, 0.04, 0.02])
     generation_interval_rv = DeterministicPMF(
         "generation_interval", generation_interval_pmf
     )
-    infection_feedback_pmf_rv = DeterministicPMF(
-        "infection_feedback_pmf", generation_interval_pmf
-    )
-    hospital_delay_rv = DeterministicPMF("inf_to_hosp_admit", hospital_delay_pmf)
-    ed_delay_rv = DeterministicPMF("inf_to_ed", ed_delay_pmf)
-    ed_reporting_delay_rv = DeterministicPMF(
-        "right_truncation_pmf", ed_reporting_delay_pmf
-    )
-    shedding_kinetics_rv = DeterministicPMF("shedding_kinetics", shedding_pmf)
-    log10_genome_per_infection_rv = DeterministicVariable("log10_genome_per_inf", 4.1)
-
     initial_infections_rv = DistributionalVariable(
         "initial_infections", dist.LogNormal(jnp.log(0.005), 0.5)
     )
     initial_log_rt_rv = DistributionalVariable("initial_log_rt", dist.Normal(0.0, 0.25))
-    infection_feedback_magnitude_rv = DistributionalVariable(
-        "inf_feedback_raw", dist.LogNormal(jnp.log(50.0), jnp.log(1.5))
-    )
-    infection_feedback_strength_rv = TransformedVariable(
-        "inf_feedback",
-        infection_feedback_magnitude_rv,
-        transforms=transformation.AffineTransform(loc=0, scale=-1),
-    )
-
     baseline_innovation_sd_rv = DistributionalVariable(
         "eta_sd", dist.TruncatedNormal(0.15, 0.05, low=0)
     )
-    subpopulation_autoreg_rv = DistributionalVariable(
-        "deviation_autoreg", dist.Beta(8, 2)
-    )
-    subpopulation_innovation_sd_rv = DistributionalVariable(
-        "deviation_innovation_sd", dist.LogNormal(jnp.log(0.05), 0.5)
-    )
-
-    he_signals = ("hospital", "ed")
-    he_baseline_rates = jnp.array([0.0025, 0.005])
-    ed_logit_variance = 0.3**2
-    ratio_log_variance = jnp.log(jnp.sqrt(2.0)) ** 2
-    he_baseline_covariance = jnp.array(
-        [
-            [ed_logit_variance + ratio_log_variance, ed_logit_variance],
-            [ed_logit_variance, ed_logit_variance],
-        ]
-    )
-    hospital_ascertainment_autoreg_rv = DistributionalVariable(
-        "autoreg_p_hosp_admit", dist.Beta(1, 100)
-    )
-    hospital_ascertainment_innovation_sd_rv = DistributionalVariable(
-        "p_hosp_admit_w_sd", dist.TruncatedNormal(0.0, 0.01, low=0)
-    )
-    ed_ascertainment_autoreg_rv = DistributionalVariable(
-        "autoreg_p_ed_visit", dist.Beta(1, 100)
-    )
-    ed_ascertainment_innovation_sd_rv = DistributionalVariable(
-        "p_ed_visit_w_sd", dist.TruncatedNormal(0.0, 0.01, low=0)
-    )
-
-    hospital_concentration_rv = DistributionalVariable(
-        "hosp_admit_neg_bin_concentration", dist.LogNormal(4.0 + jnp.log(7.0), 1.5)
-    )
-    ed_concentration_rv = DistributionalVariable(
-        "ed_visit_neg_bin_concentration", dist.LogNormal(4.0, 1.0)
-    )
-    ed_day_of_week_proportions_rv = DistributionalVariable(
-        "ed_visit_wday_effect_raw", dist.Dirichlet(jnp.full(7, 5.0))
-    )
-    ed_day_of_week_rv = TransformedVariable(
-        "ed_visit_wday_effect",
-        ed_day_of_week_proportions_rv,
-        transforms=transformation.AffineTransform(loc=0, scale=7),
-    )
-
-    wastewater_mode_sd_rv = DeterministicVariable("site_mode_sd", 0.5)
-    wastewater_sd_mean_rv = DeterministicVariable("site_sd_mean", 0.3)
-    wastewater_sd_concentration_rv = DeterministicVariable("site_sd_conc", 4.0)
-    wastewater_mode_prior = HierarchicalNormalPrior(
-        "ww_site_mode", sd_rv=wastewater_mode_sd_rv
-    )
-    wastewater_sd_prior = GammaGroupSdPrior(
-        "ww_site_sd",
-        sd_mean_rv=wastewater_sd_mean_rv,
-        sd_concentration_rv=wastewater_sd_concentration_rv,
-    )
-
-    # 2. Temporal processes
-
     baseline_rt_process = WeeklyTemporalProcess(
         RandomWalk(
             innovation_sd_rv=baseline_innovation_sd_rv,
             parameterization="innovation",
         ),
         start_dow=MMWR_WEEK,
+    )
+    subpopulation_autoreg_rv = DistributionalVariable(
+        "deviation_autoreg", dist.Beta(8, 2)
+    )
+    subpopulation_innovation_sd_rv = DistributionalVariable(
+        "deviation_innovation_sd", dist.LogNormal(jnp.log(0.05), 0.5)
     )
     subpopulation_rt_process = WeeklyTemporalProcess(
         AR1(
@@ -216,6 +139,37 @@ def build_hospital_ed_wastewater_model() -> MultiSignalModel:
         ),
         start_dow=MMWR_WEEK,
     )
+    infection_feedback_pmf_rv = DeterministicPMF(
+        "infection_feedback_pmf", generation_interval_pmf
+    )
+    infection_feedback_magnitude_rv = DistributionalVariable(
+        "inf_feedback_raw", dist.LogNormal(jnp.log(50.0), jnp.log(1.5))
+    )
+    infection_feedback_strength_rv = TransformedVariable(
+        "inf_feedback",
+        infection_feedback_magnitude_rv,
+        transforms=transformation.AffineTransform(loc=0, scale=-1),
+    )
+
+    # 2. Joint hospital and ED ascertainment
+
+    ###  Fixed assumptions, priors, and hyperpriors
+    ed_logit_variance = 0.3**2
+    ratio_log_variance = jnp.log(jnp.sqrt(2.0)) ** 2
+    he_baseline_covariance = jnp.array(
+        [
+            [ed_logit_variance + ratio_log_variance, ed_logit_variance],
+            [ed_logit_variance, ed_logit_variance],
+        ]
+    )
+
+    ###  Temporal processes
+    hospital_ascertainment_autoreg_rv = DistributionalVariable(
+        "autoreg_p_hosp_admit", dist.Beta(1, 100)
+    )
+    hospital_ascertainment_innovation_sd_rv = DistributionalVariable(
+        "p_hosp_admit_w_sd", dist.TruncatedNormal(0.0, 0.01, low=0)
+    )
     hospital_ascertainment_process = WeeklyTemporalProcess(
         AR1(
             autoreg_rv=hospital_ascertainment_autoreg_rv,
@@ -223,6 +177,12 @@ def build_hospital_ed_wastewater_model() -> MultiSignalModel:
             parameterization="innovation",
         ),
         start_dow=MMWR_WEEK,
+    )
+    ed_ascertainment_autoreg_rv = DistributionalVariable(
+        "autoreg_p_ed_visit", dist.Beta(1, 100)
+    )
+    ed_ascertainment_innovation_sd_rv = DistributionalVariable(
+        "p_ed_visit_w_sd", dist.TruncatedNormal(0.0, 0.01, low=0)
     )
     ed_ascertainment_process = WeeklyTemporalProcess(
         AR1(
@@ -233,12 +193,11 @@ def build_hospital_ed_wastewater_model() -> MultiSignalModel:
         start_dow=MMWR_WEEK,
     )
 
-    # 3. Joint hospital and ED ascertainment
-
+    ###  Ascertainment model component
     he_ascertainment = JointAscertainment(
         name="he_ascertainment",
-        signals=he_signals,
-        baseline_rates=he_baseline_rates,
+        signals=("hospital", "ed"),
+        baseline_rates=jnp.array([0.0025, 0.005]),
         covariance_matrix=he_baseline_covariance,
         temporal_processes={
             "hospital": hospital_ascertainment_process,
@@ -246,13 +205,14 @@ def build_hospital_ed_wastewater_model() -> MultiSignalModel:
         },
     )
 
-    # 4. Observation processes
-
-    hospital_noise = NegativeBinomialNoise(hospital_concentration_rv)
-    ed_noise = NegativeBinomialNoise(ed_concentration_rv)
-    wastewater_noise = HierarchicalNormalNoise(
-        wastewater_mode_prior, wastewater_sd_prior
+    # 3. Observation processes
+    ### Hospital observation process
+    hospital_delay_pmf = jnp.asarray(metadata["hospital"]["infection_to_event_pmf"])
+    hospital_delay_rv = DeterministicPMF("inf_to_hosp_admit", hospital_delay_pmf)
+    hospital_concentration_rv = DistributionalVariable(
+        "hosp_admit_neg_bin_concentration", dist.LogNormal(4.0 + jnp.log(7.0), 1.5)
     )
+    hospital_noise = NegativeBinomialNoise(hospital_concentration_rv)
 
     hospital_observation = PopulationCounts(
         name="hospital",
@@ -262,6 +222,27 @@ def build_hospital_ed_wastewater_model() -> MultiSignalModel:
         aggregation="weekly",
         reporting_schedule="regular",
         start_dow=MMWR_WEEK,
+    )
+
+    ### ED observation process
+    ed_delay_pmf = jnp.asarray(metadata["ed"]["infection_to_event_pmf"])
+    ed_delay_rv = DeterministicPMF("inf_to_ed", ed_delay_pmf)
+    ed_concentration_rv = DistributionalVariable(
+        "ed_visit_neg_bin_concentration", dist.LogNormal(4.0, 1.0)
+    )
+    ed_noise = NegativeBinomialNoise(ed_concentration_rv)
+
+    ed_reporting_delay_pmf = jnp.asarray(metadata["ed"]["reporting_delay_pmf"])
+    ed_reporting_delay_rv = DeterministicPMF(
+        "right_truncation_pmf", ed_reporting_delay_pmf
+    )
+    ed_day_of_week_proportions_rv = DistributionalVariable(
+        "ed_visit_wday_effect_raw", dist.Dirichlet(jnp.full(7, 5.0))
+    )
+    ed_day_of_week_rv = TransformedVariable(
+        "ed_visit_wday_effect",
+        ed_day_of_week_proportions_rv,
+        transforms=transformation.AffineTransform(loc=0, scale=7),
     )
     ed_observation = PopulationCounts(
         name="ed",
@@ -273,6 +254,23 @@ def build_hospital_ed_wastewater_model() -> MultiSignalModel:
         right_truncation_rv=ed_reporting_delay_rv,
         day_of_week_rv=ed_day_of_week_rv,
     )
+
+    ### Wastewater observation process
+    shedding_pmf = jnp.asarray(metadata["wastewater"]["shedding_pmf"])
+    ml_per_person_per_day = 1000.0
+    shedding_kinetics_rv = DeterministicPMF("shedding_kinetics", shedding_pmf)
+    log10_genome_per_infection_rv = DeterministicVariable("log10_genome_per_inf", 4.1)
+    wastewater_mode_prior = HierarchicalNormalPrior(
+        "ww_site_mode", DeterministicVariable("site_mode_sd", 0.5)
+    )
+    wastewater_sd_prior = GammaGroupSdPrior(
+        "ww_site_sd",
+        sd_mean_rv=DeterministicVariable("site_sd_mean", 0.3),
+        sd_concentration_rv=DeterministicVariable("site_sd_conc", 4.0),
+    )
+    wastewater_noise = HierarchicalNormalNoise(
+        wastewater_mode_prior, wastewater_sd_prior
+    )
     wastewater_observation = Wastewater(
         name="wastewater",
         shedding_kinetics_rv=shedding_kinetics_rv,
@@ -281,11 +279,11 @@ def build_hospital_ed_wastewater_model() -> MultiSignalModel:
         noise=wastewater_noise,
     )
 
-    # 5. Assemble the latent infection and observation processes
+    # 4. PyrenewBuilder: configure latent infection, add ascertainment and observation processes
 
     builder = PyrenewBuilder()
     builder.configure_latent(
-        SubpopulationInfections,
+        latent_class=SubpopulationInfections,
         name="infections",
         gen_int_rv=generation_interval_rv,
         I0_rv=initial_infections_rv,

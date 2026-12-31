@@ -1,5 +1,5 @@
 ---
-title: Using MultiSignalModels with Observation Data
+title: Using Multi-Signal Models with Observation Data
 format:
   gfm:
     code-fold: true

@@ -50,9 +50,6 @@ from pyrenew.deterministic import DeterministicPMF, DeterministicVariable
 from pyrenew.randomvariable import DistributionalVariable
 ```
 
-Temporal process parameters are `RandomVariable`s.
-This tutorial uses `DeterministicVariable` wrappers to compare fixed hyperparameter choices; choosing priors for these parameters is a separate modeling decision.
-
 ## Overview
 
 In infectious disease modeling, the true number of new infections at each time point is not directly observed.
@@ -93,19 +90,18 @@ PyRenew provides two latent infection classes:
 
 1. Generation interval distribution $w_\tau$ (`gen_int_rv`)
 2. New infections per capita on day `-n_init`, before observations begin (`I0_rv`)
-3. Value for $\log(\mathcal{R}(t))$ on day 0 (`log_rt_time_0_rv`)
+3. Value for $\log(\mathcal{R}(0))$ on day 0 (`log_rt_time_0_rv`)
 4. A temporal process for $\mathcal{R}(t)$ dynamics (`single_rt_process`)
 
-All inputs are **RandomVariables**, a quantity that is either known (observed, conditioned on) or unknown (to be inferred).
-See [PyRenew's RandomVariable abstract base class](random_variables.md).
-In this tutorial, we use `DeterministicVariable` and `DeterministicPMF` (fixed values) for illustration.
-In real inference, you would use `DistributionalVariable` with priors for quantities you want to estimate:
+In this tutorial, we use `DeterministicVariable` and `DeterministicPMF` to supply fixed input values.
+Use `DistributionalVariable` to assign a prior to a quantity you want to estimate; quantities treated as known can remain fixed.
+See the [RandomVariables tutorial](random_variables.md) for background.
 
 ```python
-# Fixed value (for illustration)
+# Fixed value
 I0_rv = DeterministicVariable("I0", 0.001)
 
-# With a prior (for inference)
+# With a prior
 I0_rv = DistributionalVariable("I0", dist.Beta(1, 1000))
 ```
 
@@ -113,7 +109,7 @@ I0_rv = DistributionalVariable("I0", dist.Beta(1, 1000))
 
 The generation interval is a key epidemiological input to the renewal equation.
 In many renewal-model analyses, it is specified from external studies rather than estimated jointly from the focal surveillance data.
-Because `R_t` estimates depend on this choice, sensitivity analysis is often warranted.
+Because $\mathcal{R}(t)$ estimates depend on this choice, sensitivity analysis is often warranted.
 For COVID-19, most transmission occurs within the first few days.
 We define a 7-day distribution for illustration:
 
@@ -149,13 +145,13 @@ gi_df = pd.DataFrame({"day": days, "probability": np.array(gen_int_pmf)})
 
 The generation interval length determines the minimum initialization period: with a $G$-point generation interval distribution, the renewal equation at time $0$ needs an infection-history vector long enough to supply the previous $G$ infection values used in the convolution.
 
-### Initial Conditions: `I0` and `log_rt_time_0`
+### Initial Conditions: `I0_rv` and `log_rt_time_0_rv`
 
 These two parameters jointly define the infection history before the observation period begins.
 Understanding their interaction requires knowing how the latent infections process initializes the renewal equation.
 
 **Exponential initialization.** The renewal equation at time $0$ needs a vector of recent infections to convolve with the generation interval.
-The latent infections process constructs this initialization vector by growing or declining exponentially from `I0`.
+The latent infections process constructs this initialization vector by growing or declining exponentially from `I0_rv`.
 Let $\tau = 0, 1, \ldots, n_{\text{init}} - 1$ index positions in the initialization vector, where $\tau = 0$ is the earliest time point and $\tau = n_{\text{init}} - 1$ is the time point immediately before the observation period begins.
 Array position `tau` corresponds to day `t = tau - n_init`; position 0 is day `-n_init`.
 Then:
@@ -168,29 +164,29 @@ $$
 where $r$ is the asymptotic growth rate implied by the reproduction number on day 0, `exp(log_rt_time_0)`, and the generation interval.
 The function `r_approx_from_R` converts that reproduction number and the generation interval into $r$ using Newton's method.
 
-- **The level is set by `I0`**.</br> `I0` is new infections per resident on the first day of the initialization period, $n_{\text{init}}$ days before the observation period starts.
+- **The level is set by `I0_rv`**.</br> `I0_rv` is new infections per resident on the first day of the initialization period, $n_{\text{init}}$ days before the observation period starts.
   It sets the scale of the entire initialization vector: $I_{\text{init}}(0) = I_0$, with subsequent entries growing or declining exponentially toward $t = 0$.
 
-- **The shape is set by `log_rt_time_0`**.<br> Its sampled value is the exact first log Rt for `AR1`, `DifferencedAR1`, and `RandomWalk`, and it determines the exponential growth rate $r$ used to construct the initialization vector.
-  When `log_rt_time_0 = 0`, $r = 0$ and the initialization vector is flat at level `I0`.
-  When `log_rt_time_0 > 0`, the initialization curve grows exponentially; when `log_rt_time_0 < 0`, it declines.
+- **The shape is set by `log_rt_time_0_rv`**.<br> Its sampled value is exactly $\log \mathcal{R}(0)$ for `AR1`, `DifferencedAR1`, and `RandomWalk`, and it determines the exponential growth rate $r$ used to construct the initialization vector.
+  When `log_rt_time_0_rv = 0`, $r = 0$ and the initialization vector is flat at level `I0_rv`.
+  When `log_rt_time_0_rv > 0`, the initialization curve grows exponentially; when `log_rt_time_0_rv < 0`, it declines.
 
-The sampled Rt process starts on day 0, the first day of data.
+The sampled $\mathcal{R}(t)$ process starts on day 0, the first day of data.
 Its first value determines both initialization growth and the first renewal calculation.
 `n_days_post_init` counts days from day 0 through the end of any requested forecast; it excludes the earlier infection history.
 The model requires `n_days_post_init >= 1`.
 Daily records such as `rt_single`, `log_rt_single`, and `rt_single_adjusted` have `n_days_post_init` rows, starting on day 0.
-The first raw Rt, `rt[0]`, equals `exp(log_rt_time_0)`.
+The initial raw reproduction number, $\mathcal{R}(0)$, is `rt[0]` and equals `exp(log_rt_time_0)`.
 Infections retain the initialization period, so `rt[t]` corresponds to `infections[n_init + t]`.
-Initialization adds no sampled Rt states or innovations; weekly Rt records cover the observation window and any requested forecasts.
-The first recorded Rt week is the calendar week containing day 0; its start date may precede that day, but no initialization-only weeks are sampled.
+Initialization adds no sampled $\mathcal{R}(t)$ states or innovations; weekly $\mathcal{R}(t)$ records cover the observation window and any requested forecasts.
+The first recorded $\mathcal{R}(t)$ week is the calendar week containing day 0; its start date may precede that day, but no initialization-only weeks are sampled.
 
-When calling an infection class's `sample()` method with a calendar-aligned Rt process, set `first_day_dow` to the weekday of day 0 (`0=Monday`, ..., `6=Sunday`).
+When calling an infection class's `sample()` method with a calendar-aligned $\mathcal{R}(t)$ process, set `first_day_dow` to the weekday of day 0 (`0=Monday`, ..., `6=Sunday`).
 This is the day of `rt[0]` and `infections[n_init]`.
-When using `MultiSignalModel`, supply that day's date as `obs_start_date`; the model derives the weekdays needed by Rt and observations.
+When using `MultiSignalModel`, supply that day's date as `obs_start_date`; the model derives the weekdays needed by $\mathcal{R}(t)$ and observations.
 
-With infection feedback enabled, initialization growth uses raw Rt.
-The first recorded adjusted Rt includes the feedback applied on day 0.
+With infection feedback enabled, initialization growth uses raw $\mathcal{R}(0)$.
+The first recorded adjusted $\mathcal{R}(0)$ includes the feedback applied on day 0.
 
 The initialization vector is what the renewal equation "sees" as recent infection history at time $0$.
 We can compute it directly for three values of `log_rt_time_0`:
@@ -203,9 +199,9 @@ from pyrenew.math import r_approx_from_R
 n_init = len(gen_int_pmf)
 I0 = 0.001
 init_rt_values = {
-    "declining (Rt = 0.82)": -0.2,
-    "stable (Rt = 1.0)": 0.0,
-    "growing (Rt = 1.22)": 0.2,
+    r"declining ($\mathcal{R}(0) = 0.82$)": -0.2,
+    r"stable ($\mathcal{R}(0) = 1.0$)": 0.0,
+    r"growing ($\mathcal{R}(0) = 1.22$)": 0.2,
 }
 tau = jnp.arange(n_init)
 
@@ -223,7 +219,7 @@ for label, log_rt in init_rt_values.items():
             }
         )
     print(
-        f"log_rt_time_0 = {log_rt:+.1f}: Rt(0) = {float(Rt0):.2f}, r = {float(r):.4f}, "
+        f"log_rt_time_0 = {log_rt:+.1f}: reproduction number on day 0 = {float(Rt0):.2f}, r = {float(r):.4f}, "
         f"I_init range = [{float(I0_init[0]):.6f}, {float(I0_init[-1]):.6f}]"
     )
 
@@ -234,7 +230,7 @@ init_df = pd.DataFrame(init_data)
 #| label: fig-backprojection
 #| fig-cap: Initialization vectors for three values of log_rt_time_0.
 #|   Day 0 is the first day of data.
-#|   Negative days show the earlier infection history; its growth rate is determined by Rt on day 0.
+#|   Negative days show the earlier infection history; its growth rate is determined by $\mathcal{R}(0)$.
 #|   When log_rt_time_0 = 0 (stable), the vector is flat.
 #|   Nonzero values produce exponential growth or decay in the pre-observation period.
 
@@ -275,11 +271,14 @@ The innovation parameterization can improve sampling when scales are inferred, a
 
 To evaluate what a given process implies, we use **prior predictive checks**: drawing many samples from the model *before seeing any data* and examining the distribution of trajectories.
 A single sample tells you little (the trajectory depends on the random seed), but the envelope of many samples reveals the structural constraints built into the process.
-We set `log_rt_time_0 = 0.5` and `I0 = 0.001` to represent a growing epidemic.
-All three processes start at exactly 0.5 on day 0, giving Rt approximately 1.65 there.
+We hold the initial conditions and each process's hyperparameters fixed to illustrate how the temporal processes behave.
+The trajectories remain random: repeated samples show the variation produced by each process at those settings.
+
+We set `log_rt_time_0_rv = 0.5` and `I0_rv = 0.001` to represent a growing epidemic.
+All three processes start at exactly 0.5 on day 0, giving $\mathcal{R}(0) \approx 1.65$.
 The plots below start at day 0, so every trajectory begins at that supplied value.
 Variance accumulates only through subsequent transitions.
-Starting well above equilibrium rather than near it makes the behavioral differences between temporal processes visible: the median trajectory of a mean-reverting process drifts back toward $\mathcal{R} = 1$, while a non-reverting process does not.
+Starting well above equilibrium rather than near it makes the behavioral differences between temporal processes visible: the median trajectory of a mean-reverting process drifts back toward $\mathcal{R}(t) = 1$, while a non-reverting process does not.
 
 This section is primarily **modeling guidance for prior specification in PyRenew**, not a claim that epidemiologic theory uniquely determines one temporal process choice.
 The appropriate process depends on the scientific setting, time horizon, and how strongly you want the prior to regularize latent transmission dynamics.
@@ -320,7 +319,7 @@ def sample_process(rt_process, label):
 
 
 def rt_spaghetti_plot(rt_array, title, color="steelblue"):
-    """Build a spaghetti plot of Rt trajectories with a median + 90% ribbon overlay."""
+    """Plot reproduction number trajectories with a median and 90% interval."""
     n_traj, n_t = rt_array.shape
     spaghetti_data = []
     for i in range(n_traj):
@@ -358,25 +357,25 @@ def rt_spaghetti_plot(rt_array, title, color="steelblue"):
         )
         + p9.geom_hline(yintercept=1.0, color="red", linetype="dashed", alpha=0.7)
         + p9.coord_cartesian(ylim=(0, rt_cap))
-        + p9.labs(x="Days", y="Rt", title=title)
+        + p9.labs(x="Days", y=r"$\mathcal{R}(t)$", title=title)
         + theme_tutorial
     )
 
 
 def rt_summary(rt_array, label):
-    """Print summary statistics for Rt at the final time point."""
+    """Print summary statistics for the reproduction number at the final time point."""
     rt_final = rt_array[:, -1]
     n_above_cap = np.sum(np.any(rt_array > rt_cap, axis=1))
     print(f"{label}:")
     print(
-        f"  Rt at day {rt_array.shape[1]}:  "
+        f"  Reproduction number at day {rt_array.shape[1]}:  "
         f"median = {np.median(rt_final):.2f}, "
         f"90% interval = [{np.percentile(rt_final, 5):.2f}, {np.percentile(rt_final, 95):.2f}], "
         f"max = {np.max(rt_final):.1f}"
     )
     if n_above_cap > 0:
         print(
-            f"  {n_above_cap} of {rt_array.shape[0]} samples exceed Rt = {rt_cap} "
+            f"  {n_above_cap} of {rt_array.shape[0]} samples exceed a reproduction number of {rt_cap} "
             f"(clipped in plot)"
         )
 ```
@@ -395,7 +394,7 @@ The variance of $x_t$ grows linearly with time: $\text{Var}(x_t) = \sigma^2 t$.
 The further into the future, the less constrained the process is.
 
 **Hyperparameter:** `innovation_sd` ($\sigma$) is the standard deviation of each daily step on the log scale.
-With `innovation_sd = 0.05`, each day's $\log \mathcal{R}$ changes by roughly $\pm 0.05$, which corresponds to roughly $\pm 5\%$ multiplicative change in $\mathcal{R}$.
+With `innovation_sd = 0.05`, each day's $\log \mathcal{R}(t)$ changes by roughly $\pm 0.05$, which corresponds to roughly $\pm 5\%$ multiplicative change in $\mathcal{R}(t)$.
 
 ```{python}
 #| label: rw-sample
@@ -424,7 +423,7 @@ rt_summary(rw_samples["rt"], "Random Walk (innovation_sd = 0.05)")
 ### AR(1)
 
 An autoregressive process of order 1.
-Each day, $\log \mathcal{R}(t)$ is pulled toward zero (i.e., $\mathcal{R} = 1$) by the autoregressive coefficient $\phi$:
+Each day, $\log \mathcal{R}(t)$ is pulled toward zero (i.e., $\mathcal{R}(t) = 1$) by the autoregressive coefficient $\phi$:
 
 $$
   x_t = \phi \, x_{t-1} + \varepsilon_t, \quad \varepsilon_t \sim N(0, \sigma)
@@ -443,7 +442,7 @@ If $\mathcal{R}(t)$ drifts above 1, the $\phi$ coefficient pulls it back; if it 
 - `innovation_sd` ($\sigma$): standard deviation of daily noise.
 
 The two hyperparameters jointly determine the **stationary standard deviation** $\sigma_{\text{stat}} = \sigma / \sqrt{1 - \phi^2}$, which is the long-run spread of $\log \mathcal{R}(t)$.
-For example, `autoreg = 0.9` and `innovation_sd = 0.05` give $\sigma_{\text{stat}} \approx 0.115$, meaning 95% of long-run $\log \mathcal{R}$ values fall within $\pm 0.23$ of zero, or equivalently $\mathcal{R} \in [0.79, 1.26]$.
+For example, `autoreg = 0.9` and `innovation_sd = 0.05` give $\sigma_{\text{stat}} \approx 0.115$, meaning 95% of long-run $\log \mathcal{R}(t)$ values fall within $\pm 0.23$ of zero, or equivalently $\mathcal{R}(t) \in [0.79, 1.26]$.
 
 ```{python}
 #| label: ar1-sample
@@ -592,7 +591,7 @@ comparison_df["process"] = pd.Categorical(
     + p9.geom_hline(yintercept=1.0, color="red", linetype="dashed", alpha=0.7)
     + p9.facet_wrap("~ process", ncol=3)
     + p9.coord_cartesian(ylim=(0, rt_cap))
-    + p9.labs(x="Days", y="Rt", title="Temporal Process Comparison")
+    + p9.labs(x="Days", y=r"$\mathcal{R}(t)$", title="Temporal Process Comparison")
     + theme_tutorial
 )
 ```
@@ -702,7 +701,7 @@ hp_df["config"] = pd.Categorical(
 
 ```{python}
 #| label: fig-hyperparam-effect
-#| fig-cap: 'Effect of DifferencedAR1 hyperparameters on prior $\mathcal{R}(t)$ distribution. Lower autoreg and innovation_sd (left) produce a tighter envelope; higher values (right) allow wider drift. All start at Rt = 1.65 on day 0; variance accumulates through subsequent transitions.'
+#| fig-cap: 'Effect of DifferencedAR1 hyperparameters on prior $\mathcal{R}(t)$ distribution. Lower autoreg and innovation_sd (left) produce a tighter envelope; higher values (right) allow wider drift. All start at $\mathcal{R}(0) \approx 1.65$; variance accumulates through subsequent transitions.'
 
 (
     p9.ggplot(hp_df, p9.aes(x="day", y="rt", group="sample"))
@@ -712,7 +711,7 @@ hp_df["config"] = pd.Categorical(
     + p9.coord_cartesian(ylim=(0, rt_cap))
     + p9.labs(
         x="Days",
-        y="Rt",
+        y=r"$\mathcal{R}(t)$",
         title=r"DifferencedAR1: Effect of Hyperparameters on Prior $\mathcal{R}(t)$",
     )
     + theme_tutorial

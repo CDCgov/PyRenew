@@ -1,8 +1,5 @@
 ---
 title: Building Multi-Signal Renewal Models
-format:
-  gfm:
-    code-fold: true
 engine: jupyter
 jupyter:
   jupytext:
@@ -19,1093 +16,629 @@ jupyter:
 
 ```{python}
 #| label: setup
-#| output: false
+#| echo: false
+#| code-fold: true
 
 import numpyro
 
-# to run samplers in parallel you must run `set_host_device_count` before importing jax
+# Configure parallel chains before importing JAX.
 numpyro.set_host_device_count(4)
 numpyro.enable_x64()
 ```
 
 ```{python}
-#| label: imports-base
+#| label: imports
+#| echo: false
+#| code-fold: true
 
-import arviz as az
+from time import perf_counter
+
+import arviz_stats as azs
 import jax
 import jax.numpy as jnp
 import jax.random as random
 import numpy as np
 import numpyro.distributions as dist
-import plotnine as p9
 import pandas as pd
-import time
-import warnings
-from datetime import date
-
-warnings.filterwarnings("ignore")
-
+import plotnine as p9
+import polars as pl
+import xarray as xr
 from _tutorial_theme import theme_tutorial
+from jax.typing import ArrayLike
+
+import pyrenew.transformation as transformation
+from pyrenew import datasets
+from pyrenew.ascertainment import JointAscertainment
+from pyrenew.deterministic import DeterministicPMF, DeterministicVariable
+from pyrenew.latent import (
+    AR1,
+    GammaGroupSdPrior,
+    HierarchicalNormalPrior,
+    RandomWalk,
+    SubpopulationInfections,
+    WeeklyTemporalProcess,
+)
+from pyrenew.metaclass import RandomVariable
+from pyrenew.model import PyrenewBuilder
+from pyrenew.modeldata import ObservationData, SubpopulationData, prepare_model_data
+from pyrenew.observation import (
+    HierarchicalNormalNoise,
+    MeasurementNoise,
+    MeasurementObservation,
+    NegativeBinomialNoise,
+    PopulationCounts,
+)
+from pyrenew.randomvariable import DistributionalVariable, TransformedVariable
+from pyrenew.time import MMWR_WEEK
 ```
 
 ```{python}
-#| label: imports-pyrenew
+#| label: load-example-observations
+#| echo: false
+#| code-fold: true
 
-from jax.typing import ArrayLike
+tables = datasets.load_modeldata_example()
+metadata = datasets.load_modeldata_example_metadata()
 
-from pyrenew import datasets
-from pyrenew.deterministic import (
-    DeterministicPMF,
-    DeterministicVariable,
-)
-from pyrenew.metaclass import RandomVariable
-from pyrenew.randomvariable import DistributionalVariable
-
-from pyrenew.latent import (
-    SubpopulationInfections,
-    DifferencedAR1,
-    RandomWalk,
-    StepwiseTemporalProcess,
-    WeeklyTemporalProcess,
-    GammaGroupSdPrior,
-    HierarchicalNormalPrior,
-)
-from pyrenew.model import PyrenewBuilder
-
-from pyrenew.observation import (
-    PopulationCounts,
-    HierarchicalNormalNoise,
-    MeasurementObservation,
-    MeasurementNoise,
-    NegativeBinomialNoise,
-)
-from pyrenew.time import MMWR_WEEK
+hospital = tables["hospital"]
+ed = tables["ed"]
+wastewater = tables["wastewater"]
 ```
 
 ## Overview
 
-Renewal models in PyRenew combine two types of components:
+Renewal models use observation data to estimate the latent infection trajectory and the time-varying reproduction number $\mathcal{R}(t)$.
+The renewal equation describes how infections arise from earlier infections, while observation processes describe how those infections lead to recorded outcomes.
 
-1. **Latent infection process**: Generates unobserved infections via the renewal equation, driven by a time-varying reproduction number $\mathcal{R}(t)$
+Hospital admissions, emergency department (ED) visits, and wastewater measurements provide different information about the same underlying infections.
+Each signal has its own delays, observation frequency, and sources of variation.
+A multi-signal model combines this information by connecting the available observations to a shared latent infection process.
+Fitting the model allows all included signals to inform estimates of infections and $\mathcal{R}(t)$.
 
-2. **Observation processes**: Transform latent infections into observable signals (hospital admissions, wastewater concentrations, etc.) by applying delays, ascertainment, and noise
+PyRenew lets us specify the model through components, each representing a set of modeling choices:
 
-A **multi-signal model** combines multiple observation processes---each representing a different data stream, e.g., hospital admissions, emergency department visits, wastewater concentrations, which stem from the same underlying latent infection process.
-By jointly modeling these signals, we can improve estimation and prediction of the time-varying reproduction number $\mathcal{R}(t)$.
-Such a model must:
+- The **latent infection process** specifies how transmission changes over time and how infections evolve within the population.
+- The **observation processes** specify how infections produce each observed signal, including delays, ascertainment or measurement relationships, and noise.
+- An **ascertainment component**, when used, specifies rates for related observation processes and the relationships among those rates.
 
-- Generate a single coherent infection trajectory (or set of trajectories for subpopulations)
-- Route those infections to each observation process appropriately
-- Handle the initialization period required by delay distributions
+`PyrenewBuilder` combines these components into a `MultiSignalModel`.
+We configure the latent process, add any ascertainment components, and add an observation process for each signal.
+Calling `build()` checks the configuration, determines the required infection history, and constructs the model.
 
-The `PyrenewBuilder` class handles this plumbing.
-You specify:
+This tutorial works through those choices for a model of hospital admissions, ED visits, and wastewater concentrations.
+We begin with the complete specification, then explain each component.
+The follow-on [observation-data tutorial](observation_data_dates.md) shows how to prepare data for this model, fit it, inspect the results, and generate predictions.
 
-1. A single **latent process** (e.g., `SubpopulationInfections`) that defines how infections evolve.
-2. One or more **observation processes** (e.g., `PopulationCounts`, `MeasurementObservation`) that define how infections become data.
-
-The builder computes initialization requirements, wires components together, and produces a model ready for inference.
-
-### Related Tutorials
-
-Before diving into multi-signal models, you may want to review these foundational tutorials:
-
-- **[Latent Infections](latent_infections.md)** and **[Latent Subpopulation Infections](latent_subpopulation_infections.md)**: Understanding temporal process choices for $\mathcal{R}(t)$
-- **[Observation Processes: Counts](observation_processes_counts.md)**: Modeling count data (admissions, deaths)
-- **[Observation Processes: Measurements](observation_processes_measurements.md)**: Modeling continuous data (wastewater)
-
-This tutorial shows how to combine these components into a complete multi-signal model.
-
-### What This Tutorial Covers
-
-This tutorial demonstrates building a multi-signal renewal model using:
-
-- `SubpopulationInfections` --- subpopulations share a jurisdiction-level baseline $\mathcal{R}(t)$ with subpopulation-specific deviations
-- `PopulationCounts` --- hospital admissions (jurisdiction-level)
-- A custom `Wastewater` class --- viral concentrations (subpopulation-level)
-
-## Model Structure
-
-In this tutorial, we build a model that jointly fits two data streams to a shared latent infection process:
-
-- **Hospital admissions** --- jurisdiction-level counts that reflect a delayed and partially observed subset of total infections across all subpopulations
-- **Wastewater concentrations** --- site-level measurements from a subset of subpopulations (catchment areas), reflecting viral shedding and dilution
-
-The diagram below shows how data flows through the model.
-The latent process generates infection trajectories for all subpopulations.
-Each observation process receives the infections it needs --- aggregated totals or per-subpopulation arrays --- and transforms them into predicted observations via delays, ascertainment, shedding kinetics, and noise.
+The diagram below shows how the example connects daily latent infections to the three signals.
+Hospital and ED ascertainment probabilities have a correlated baseline prior and separate weekly changes.
 
 ```mermaid
 flowchart TB
+    I["Daily latent infections"]
+    W["Wastewater measurements<br/>Log concentrations"]
+    H["Hospital admissions<br/>Weekly counts"]
+    E["ED visits<br/>Daily reported counts"]
+    A["Hospital and ED<br/>ascertainment probabilities"]
 
-    subgraph Latent["Latent Infection Process"]
-        L["Renewal equation<br/>(SubpopulationInfections)"]
-    end
-
-    subgraph Infections["Infection Trajectories"]
-        J["Jurisdiction total<br/>(summed across subpopulations)"]
-        S["Per-subpopulation infections<br/>(all subpopulations)"]
-    end
-
-    subgraph Obs["Observation Processes"]
-        C["Hospital admissions<br/>(PopulationCounts)"]
-        W["Wastewater concentrations<br/>(MeasurementObservation)"]
-    end
-
-    subgraph Data["Observed Data"]
-        HA["Reported admissions"]
-        WW["Measured viral concentrations"]
-    end
-
-    L --> S
-    S -->|"weighted sum"| J
-    J --> C
-    S -->|"select monitored subpopulations"| W
-    C -->|"delay + ascertainment + noise"| HA
-    W -->|"shedding + dilution + noise"| WW
+    I --> W
+    I --> H
+    I --> E
+    A --> H
+    A --> E
 ```
 
-### Infection Resolution
+The corresponding model specification uses `PyrenewBuilder`:
 
-Different observation processes observe different levels of the model hierarchy.
-Each observation process declares an **infection resolution** that determines what infection data it receives:
+```python
+builder = PyrenewBuilder()
+builder.configure_latent(
+    latent_class=SubpopulationInfections,
+    name="infections",
+    gen_int_rv=generation_interval_rv,
+    I0_rv=initial_infections_rv,
+    log_rt_time_0_rv=initial_log_rt_rv,
+    baseline_rt_process=baseline_rt_process,
+    subpop_rt_deviation_process=subpopulation_rt_process,
+    infection_feedback_pmf_rv=infection_feedback_pmf_rv,
+    infection_feedback_strength_rv=infection_feedback_strength_rv,
+)
+builder.add_ascertainment(he_ascertainment)
+builder.add_observation(hospital_observation)
+builder.add_observation(ed_observation)
+builder.add_observation(wastewater_observation)
+model = builder.build()
+```
 
-  | Resolution            | Receives                                                            | Example signals                  |
-  | --------------------- | ------------------------------------------------------------------- | -------------------------------- |
-  | `"aggregate"`         | Infection counts for the whole jurisdiction, shape `(T,)`           | Hospital admissions, case counts |
-  | `"subpop"`            | Infection counts in each subpopulation, shape `(T, n_subpops)`      | Regional case counts             |
-  | `"subpop_per_capita"` | Infections per member of each subpopulation, shape `(T, n_subpops)` | Wastewater concentrations        |
+The variables in this example represent the priors and processes defined in the following sections.
 
-The model routes latent infections to observation processes based on each process's declared resolution.
+The complete implementation is available in [`hospital_ed_wastewater.py`](examples/hospital_ed_wastewater.py).
 
-The latent infection process generates infections per individual: $I_k(t)$ is the number of new infections among members of subpopulation $k$ on day $t$, divided by the number of members of $k$.
-The model converts these to the scale each kind of signal needs, using `population_size` ($N$) and `subpop_fractions` ($p_k$):
+### Population structure and infection resolution
 
-- **Count signals** need infection counts.
-  Subpopulation $k$ has $N p_k$ members, so it has $N p_k I_k(t)$ infections, and these counts sum to the jurisdiction total $N \sum_k p_k I_k(t)$.
-- **Some measurement signals** provide information about infections per member of the subpopulation.
-  For example, the number genomes shed into wastewater scales with the number of infected individuals, and the total volume of wastewater scales with the total population, so it can be reasonable to model wastewater concentrations purely as a function of per-capita incidence $I_k(t)$.
+We set `latent_class=SubpopulationInfections` to represent wastewater catchments as subpopulations.
+This class generates daily infections per resident within each subpopulation.
+Each observation process specifies the population grouping and units it receives through its **infection resolution**.
 
-For subpopulation-level observations, the observation process selects which subpopulations it observes using `subpop_indices` provided at sample/fit time.
-This allows flexible observation patterns---for example, wastewater samples might only cover 5 of 6 subpopulations (catchment areas), while the 6th represents areas without wastewater monitoring.
+  | Observation processes             | Infection resolution | Receives                                                                  |
+  | --------------------------------- | -------------------- | ------------------------------------------------------------------------- |
+  | Hospital admissions and ED visits | "aggregate"          | Daily infection counts for the whole population, shape (T,)               |
+  | Wastewater                        | "subpop_per_capita"  | Daily infections per resident within each catchment, shape (T, n_subpops) |
 
-With this structure in mind, we'll now define each component following the generative direction: first the latent infection process, then the observation processes.
+Here, `T` is the number of days on the infection timeline, including initialization history, and `n_subpops` is the number of subpopulations.
 
-## Latent Infection Process
+PyRenew uses the population size and subpopulation fractions supplied during data preparation to convert per-capita infections to counts and aggregate them as required by each observation process.
 
-Latent infection processes implement the renewal equation to generate infection trajectories.
-We call the first day of the observation window **day 0** ($t = 0$).
-The model constructs infections for the earlier days `-n_init` through `-1` to account for transmission and observation delays.
-All latent processes share common components:
+## Latent infection process configuration
 
-- **Generation interval**: PMF for secondary infection timing
-- **Initial infections (`I0`)**: Infection level on day `-n_init`, before observations begin
-- **Temporal dynamics**: How $\mathcal{R}(t)$ evolves over time
+Instead of instantiating the latent infection process directly, we use the builder's `configure_latent()` method.
+The arguments to configure_latent() specify five aspects the latent infection process:
 
-### Generation Interval
+- The latent infection process class and its name.
+  The `name` argument is the label used to for this component in recorded model outputs.
+
+- The generation interval.
+  `gen_int_rv` describes the time between an infection and the secondary infections it produces.
+  This distribution represents our assumptions about the disease's transmission timing.
+
+- Initial conditions and infection history --- `I0_rv` specifies infections per resident at the start of initialization and `log_rt_time_0_rv` specifies the baseline log reproduction number at the start of the observation window.
+  Together with the generation interval, these determine the earlier infection history needed to calculate transmission and delayed observations at the beginning of the window.
+
+- Changes in transmission over time --- `baseline_rt_process` and `subpop_rt_deviation_process` specify how the baseline log reproduction number and subpopulation deviations evolve.
+  In this model, both processes use weekly values, while infections are calculated daily.
+
+- Infection feedback --- `infection_feedback_pmf_rv` determines how recent infections are weighted, and `infection_feedback_strength_rv controls` their effect on the reproduction number.
+  This model uses negative feedback, reducing the reproduction number as recent infections increase.
+
+We work through the rest of these choices below, using the settings from the accompanying HEW example.
+
+### Latent infection process class and name
+
+We use `SubpopulationInfections` because wastewater measurements are collected for individual catchments, which we represent as subpopulations.
+With name="infections", the outputs from this model are labeled `infections::rt_baseline` and `infections::rt_subpop_adjusted`.
+
+### Generation interval
 
 The generation interval PMF specifies the probability that a secondary infection occurs $\tau$ days after the primary infection.
+Here, its seven entries represent delays of one through seven days: the first entry assigns probability `0.16` to transmission one day after infection.
+We supply this fixed distribution through `DeterministicPMF`.
 
 ```{python}
 #| label: gen-interval
 
-covid_gen_int = [0.16, 0.32, 0.25, 0.14, 0.07, 0.04, 0.02]
-gen_int_pmf = jnp.array(covid_gen_int)
-gen_int_rv = DeterministicPMF("gen_int", gen_int_pmf)
-
-days = np.arange(len(gen_int_pmf))
-print(f"Generation interval: {gen_int_pmf}")
+generation_interval_pmf = jnp.array([0.16, 0.32, 0.25, 0.14, 0.07, 0.04, 0.02])
+generation_interval_rv = DeterministicPMF(
+    "generation_interval", generation_interval_pmf
+)
 ```
 
-### I0: Initial Infections
+### Initial conditions and infection history.
 
-The initial infections RV `I0_rv` specifies **new infections per capita on day `-n_init`**, the beginning of the infection history before observations.
-This must be a value in the interval (0, 1\].
-We use a Beta prior centered near a small value:
+The `I0_rv` argument specifies new infections per resident on the first day of this initialization history.
+We use a LogNormal prior with median `0.005`, corresponding to five new infections per thousand residents on that day.
+The standard deviation on the log scale is `0.5`.
 
 ```{python}
 #| label: initial-infections
 
-I0_rv = DistributionalVariable("I0", dist.Beta(1, 100))
+initial_infections_rv = DistributionalVariable(
+    "initial_infections", dist.LogNormal(jnp.log(0.005), 0.5)
+)
 ```
 
-### Log Rt at time $0$
-
-We place a prior on log $\mathcal{R}(t)$ on the first day of data ($t = 0$), centered at $0.0$ ($\mathcal{R}(t) = 1.0$) with moderate uncertainty:
+The `log_rt_time_0_rv` argument specifies the baseline log reproduction number at the start of the shared observation window, after initialization.
+We use a Normal prior with mean zero and standard deviation `0.25`.
+A log reproduction number of zero corresponds to a reproduction number of one.
 
 ```{python}
 #| label: log-rt-time-0
 
-log_rt_time_0_rv = DistributionalVariable("log_rt_time_0", dist.Normal(0.0, 0.5))
+initial_log_rt_rv = DistributionalVariable("initial_log_rt", dist.Normal(0.0, 0.25))
 ```
 
-### Temporal Processes for $\mathcal{R}(t)$
+### Changes in transmission over time
 
-We configure two temporal processes:
-
-- **Jurisdiction-level** (`baseline_rt_process`): DifferencedAR(1) process for the baseline $\mathcal{R}(t)$
-- **Subpopulation-level** (`subpop_rt_deviation_process`): RandomWalk for subpopulation deviations
-
-The RandomWalk allows flexible evolution of subpopulation-specific transmission without mean reversion.
+The argument `baseline_rt_process` models changes in the baseline log reproduction number.
+For this model, we use a random walk process.
+Each weekly change has mean zero and a standard deviation controlled by `baseline_innovation_sd_rv`.
+We estimate that standard deviation using a Normal prior with location `0.15` and scale `0.05`, truncated below at zero.
 
 ```{python}
-#| label: temporal-processes
+#| label: baseline-rt-process
 
-# DifferencedAR1 allows persistent trends while stabilizing the growth rate.
-baseline_rt_process = DifferencedAR1(
-    autoreg_rv=DeterministicVariable("autoreg", 0.5),
-    innovation_sd_rv=DeterministicVariable("innovation_sd", 0.01),
+baseline_innovation_sd_rv = DistributionalVariable(
+    "eta_sd", dist.TruncatedNormal(0.15, 0.05, low=0)
 )
-
-# RandomWalk allows flexible subpopulation deviations
-subpop_rt_deviation_process = RandomWalk(
-    innovation_sd_rv=DeterministicVariable("innovation_sd", 0.025),
-)
-```
-
-### Choosing the $\mathcal{R}(t)$ Parameter Cadence
-
-The renewal equation is evaluated on the model's daily time axis, but the temporal process for $\mathcal{R}(t)$ does not have to sample a new parameter every day.
-This separates three model choices:
-
-- **Parameter cadence**: how often the $\mathcal{R}(t)$ temporal process samples a new latent value
-- **Model time axis**: the daily axis used by the renewal equation and delay convolutions
-- **Observation cadence**: the temporal granularity for each signal, such as daily ED visits or weekly hospital admissions
-
-The `DifferencedAR1` process above samples one value per model day:
-
-```python
-baseline_rt_process = DifferencedAR1(
-    autoreg_rv=DeterministicVariable("autoreg", 0.5),
-    innovation_sd_rv=DeterministicVariable("innovation_sd", 0.01),
-)
-```
-
-To use a weekly $\mathcal{R}(t)$ while still running the renewal equation daily, wrap the temporal process in `WeeklyTemporalProcess`.
-The wrapper samples a weekly trajectory and broadcasts it to the daily model axis before the latent infection process uses it.
-
-```python
-weekly_baseline_rt_process = WeeklyTemporalProcess(
-    inner=DifferencedAR1(
-        autoreg_rv=DeterministicVariable("autoreg", 0.5),
-        innovation_sd_rv=DeterministicVariable("innovation_sd", 0.01),
+baseline_rt_process = WeeklyTemporalProcess(
+    RandomWalk(
+        innovation_sd_rv=baseline_innovation_sd_rv,
+        parameterization="innovation",
     ),
     start_dow=MMWR_WEEK,
 )
 ```
 
-Use `WeeklyTemporalProcess` when the weekly Rt blocks should align to a calendar week.
-The `start_dow` parameter is the day of week on which the calendar-week cycle begins (0=Monday, 6=Sunday, ISO convention).
-`pyrenew.time` exports `MMWR_WEEK = 6` (Sunday-Saturday epiweeks) and `ISO_WEEK = 0` (Monday-Sunday); pass any integer in `[0, 6]` for other conventions.
-At sample or run time, pass the start date of the observation window as `obs_start_date`, the common day 0 for all signals.
-Argument `obs_start_date` is required whenever any component performs calendar-aligned work: a `WeeklyTemporalProcess`, a count observation with `aggregation="weekly"`, or any observation with a day-of-week effect.
-For `StepwiseTemporalProcess` and daily observations with no day-of-week effect, `obs_start_date` can be omitted.
-The model passes that day's weekday to the infection process and the weekday `n_init` days earlier to observations and ascertainment.
+`WeeklyTemporalProcess` uses one baseline value for each Sunday--Saturday week, as specified by `MMWR_WEEK`.
+That value applies to each day in the week while the renewal equation continues to calculate infections daily.
+Weekly transmission parameters do not require weekly observations: the hospital, ED, and wastewater processes retain their own observation frequencies.
+The observation dates supplied during data preparation determine how these weeks align with the model timeline.
 
-## Observation Processes
-
-Observation processes transform latent infections into observable signals and define the statistical model linking predictions to data.
-Each observation process:
-
-- Has a unique **name** that identifies the signal in model outputs
-- Declares what **infection resolution** it needs (`"aggregate"`, `"subpop"`, or `"subpop_per_capita"`)
-- Applies signal-specific transformations (ascertainment, delay convolution, shedding kinetics)
-- Defines the noise model
-
-### Signal Naming
-
-Each observation process requires a `name` parameter---a short, meaningful identifier like `"hospital"` or `"wastewater"`.
-This name serves as the single identifier for the signal throughout the model:
-
-- **Numpyro sites**: Prefixes all sample and deterministic sites (e.g., `hospital_obs`, `hospital_predicted`)
-- **Data binding**: Becomes the keyword argument for passing data to `model.run()` (e.g., `hospital={...}`)
-
-This unified naming provides several benefits:
-
-- **Interpretable outputs**: When examining MCMC samples or posterior diagnostics, site names like `hospital_predicted` immediately indicate which signal each quantity refers to
-- **Multiple signals of the same type**: You can include multiple count observations (e.g., hospital admissions and deaths) by giving each a distinct name
-- **Clearer debugging**: Error messages and trace inspection show meaningful signal names rather than generic identifiers
-
-### Hospital Admissions
-
-In this example we use a dataset consisting of hospital admissions for COVID-19 across California for the first 10 months of 2023 (as reported to the CDC).
+The `subpop_rt_deviation_process` controls how subpopulation log reproduction values move relative to the baseline, not the overall trend itself.
 
 ```{python}
-#| label: load-hospital-data
+#| label: subpopulation-rt-process
 
-# Load daily hospital admissions for California
-ca_hosp_data = datasets.load_hospital_data_for_state("CA", "2023-11-06.csv")
-obs_start_date = ca_hosp_data["dates"][0]
-hosp_admits = ca_hosp_data["daily_admits"]
-population_size = ca_hosp_data["population"]
-n_hosp_days = ca_hosp_data["n_days"]
-
-print("State: California")
-print(f"Population: {population_size:,}")
-print(f"Date range: {ca_hosp_data['dates'][0]} to {ca_hosp_data['dates'][-1]}")
-print(f"Number of days: {n_hosp_days}")
-print(f"Admissions range: {int(hosp_admits.min())} to {int(hosp_admits.max())}")
+subpopulation_autoreg_rv = DistributionalVariable("deviation_autoreg", dist.Beta(8, 2))
+subpopulation_innovation_sd_rv = DistributionalVariable(
+    "deviation_innovation_sd", dist.LogNormal(jnp.log(0.05), 0.5)
+)
+subpopulation_rt_process = WeeklyTemporalProcess(
+    AR1(
+        autoreg_rv=subpopulation_autoreg_rv,
+        innovation_sd_rv=subpopulation_innovation_sd_rv,
+        parameterization="state",
+    ),
+    start_dow=MMWR_WEEK,
+)
 ```
 
-The hospital admissions data is aggregated at the jurisdiction level, therefore we specify a `PopulationCounts` observation process.
+### Infection feedback
+
+This model adds an optional infection-feedback term to the renewal calculation.
+The term reduces the reproduction number according to a weighted average of recent infections.
+It is an additional modeling choice, not a consequence of the renewal equation or a derivation from SIR or SEIR dynamics.
+Following the production HEW model, we use the generation-interval PMF to weight recent infections in the feedback calculation.
+This too is a modeling assumption which makes the feedback depend on the same weighted infection history used by the renewal equation.
 
 ```{python}
-#| label: hospital-obs-process
+#| label: infection-feedback
 
-# Infection-to-hospitalization delay (COVID-19, from literature)
-inf_to_hosp_pmf = jnp.array(
+infection_feedback_pmf_rv = DeterministicPMF(
+    "infection_feedback_pmf", generation_interval_pmf
+)
+infection_feedback_magnitude_rv = DistributionalVariable(
+    "inf_feedback_raw", dist.LogNormal(jnp.log(50.0), jnp.log(1.5))
+)
+infection_feedback_strength_rv = TransformedVariable(
+    "inf_feedback",
+    infection_feedback_magnitude_rv,
+    transforms=transformation.AffineTransform(loc=0, scale=-1),
+)
+```
+
+## Ascertainment model configuration
+
+An ascertainment component specifies relationships among ascertainment rates for related observations.
+Here, we use `JointAscertainment` for hospital admissions and ED visits, which both reflect healthcare use.
+Wastewater is modeled through a separate measurement process.
+Because the ascertainment rate for the hospital and ED observation processes is supplied by the ascertainment model's `for_signal()` method, the ascertainment component must be defined before constructing the hospital and ED observation processes.
+
+We specify a joint prior for the hospital and ED baseline rates and a separate weekly temporal process for each signal.
+During model execution, the model uses this component to generate the rates and make them available to the corresponding observation processes.
+The configuration below uses the settings from the accompanying HEW example.
+
+### Joint baseline prior
+
+`JointAscertainment` assigns a multivariate Normal prior to the logit-transformed baseline rates.
+The `baseline_rates` argument sets the prior locations, expressed as probabilities, while `covariance_matrix` specifies uncertainty and dependence on the logit scale.
+Transforming back from the logit scale keeps both rates between zero and one.
+
+We list the signals in the order `("hospital", "ed")`, so the hospital rate corresponds to the first row and column of the covariance matrix.
+The positive off-diagonal entries express a tendency for higher hospital and ED baseline rates to occur together under the prior.
+The hospital baseline has additional variance, allowing greater uncertainty in its logit-transformed rate.
+
+```{python}
+#| label: joint-ascertainment-covariance-matrix
+
+ed_logit_variance = 0.3**2
+ratio_log_variance = jnp.log(jnp.sqrt(2.0)) ** 2
+he_baseline_covariance = jnp.array(
     [
-        0,
-        0.00469,
-        0.01452,
-        0.02786,
-        0.04237,
-        0.05581,
-        0.06657,
-        0.07379,
-        0.07729,
-        0.07737,
-        0.07465,
-        0.06988,
-        0.06377,
-        0.05696,
-        0.04996,
-        0.04315,
-        0.03677,
-        0.03097,
-        0.02583,
-        0.02135,
-        0.01751,
-        0.01427,
-        0.01156,
-        0.00931,
-        0.00746,
-        0.00596,
-        0.00474,
-        0.00375,
-        0.00296,
-        0.00233,
-        0.00183,
-        0.00143,
-        0.00107,
-        0.00077,
-        0.00054,
-        0.00036,
-        0.00024,
-        0.00015,
-        0.00009,
-        0.00005,
-        0.00003,
-        0.00002,
-        0.00001,
+        [ed_logit_variance + ratio_log_variance, ed_logit_variance],
+        [ed_logit_variance, ed_logit_variance],
     ]
 )
-hosp_delay_rv = DeterministicPMF("inf_to_hosp_delay", inf_to_hosp_pmf)
+```
 
-# IHR: ~1% of infections lead to hospitalization
-ihr_rv = DeterministicVariable("ihr", 0.01)
+We supply this fixed covariance matrix when constructing the component below.
+The baseline rates themselves are estimated, with prior medians of `0.0025` for hospital admissions and `0.005` for ED visits.
 
-# Negative binomial concentration (moderate overdispersion)
-hosp_concentration_rv = DeterministicVariable("hosp_concentration", 10.0)
+### Weekly changes in ascertainment
 
-# Create hospital observation process
-hosp_obs = PopulationCounts(
+Each signal has an AR1 process describing weekly deviations from its baseline on the logit scale.
+The autoregressive coefficient controls how strongly a deviation persists into the next week, and the innovation standard deviation controls the size of new changes.
+The priors below favor small deviations with little persistence.
+
+We give the hospital and ED processes the same prior distributions but separate parameters.
+`WeeklyTemporalProcess` aligns the deviations to Sunday--Saturday weeks using `MMWR_WEEK` and repeats each weekly value across its days.
+The ascertainment component adds these deviations to the baseline logits and transforms the results to daily rates.
+The joint prior relates the baseline rates; the weekly deviations are modeled separately.
+
+```{python}
+#| label: joint-ascertainment-temporal-processes
+
+hospital_ascertainment_autoreg_rv = DistributionalVariable(
+    "autoreg_p_hosp_admit", dist.Beta(1, 100)
+)
+hospital_ascertainment_innovation_sd_rv = DistributionalVariable(
+    "p_hosp_admit_w_sd", dist.TruncatedNormal(0.0, 0.01, low=0)
+)
+hospital_ascertainment_process = WeeklyTemporalProcess(
+    AR1(
+        autoreg_rv=hospital_ascertainment_autoreg_rv,
+        innovation_sd_rv=hospital_ascertainment_innovation_sd_rv,
+        parameterization="innovation",
+    ),
+    start_dow=MMWR_WEEK,
+)
+
+ed_ascertainment_autoreg_rv = DistributionalVariable(
+    "autoreg_p_ed_visit", dist.Beta(1, 100)
+)
+ed_ascertainment_innovation_sd_rv = DistributionalVariable(
+    "p_ed_visit_w_sd", dist.TruncatedNormal(0.0, 0.01, low=0)
+)
+ed_ascertainment_process = WeeklyTemporalProcess(
+    AR1(
+        autoreg_rv=ed_ascertainment_autoreg_rv,
+        innovation_sd_rv=ed_ascertainment_innovation_sd_rv,
+        parameterization="innovation",
+    ),
+    start_dow=MMWR_WEEK,
+)
+```
+
+### Construct and register the component
+
+We combine the joint baseline prior and the two temporal processes in a `JointAscertainment` object.
+The keys in `temporal_processes` match the names in `signals`, associating each process with its signal.
+
+```{python}
+#| label: joint-ascertainment-component
+
+he_ascertainment = JointAscertainment(
+    name="he_ascertainment",
+    signals=("hospital", "ed"),
+    baseline_rates=jnp.array([0.0025, 0.005]),
+    covariance_matrix=he_baseline_covariance,
+    temporal_processes={
+        "hospital": hospital_ascertainment_process,
+        "ed": ed_ascertainment_process,
+    },
+)
+```
+
+This component will be registered on the builder via \`add_ascertainment(he_ascertainment).
+
+When defining the hospital and ED observation processes below, we set each process's `ascertainment_rate_rv` to `he_ascertainment.for_signal("hospital")` or `he_ascertainment.for_signal("ed")`, respectively.
+These references identify which rate the model supplies to each observation process.
+
+See [Ascertainment Models for Related Observation Processes](ascertainment.md) for other ways to specify baseline relationships and temporal changes.
+
+## Observation processes
+
+We now specify how infections produce each observed signal.
+Hospital admissions and ED visits use `PopulationCounts`, with separate rates supplied by the same `he_ascertainment` component's `for_signal()` method.
+Their baseline rates are related through the joint prior defined above, and each signal has its own weekly changes.
+Wastewater uses a continuous measurement process applied to infections per resident in each catchment.
+
+The delay and shedding distributions come from the example dataset metadata.
+The noise priors and wastewater scaling assumptions follow the production HEW model used in the accompanying example.
+
+### Hospital admissions
+
+The hospital process applies the infection-to-admission delay distribution and hospital ascertainment rate to daily infection counts.
+Setting `aggregation="weekly"` and `start_dow=MMWR_WEEK` sums expected admissions over Sunday--Saturday weeks.
+`NegativeBinomialNoise` allows observed weekly counts to vary around these expectations, with a concentration parameter controlling the amount of variation.
+Larger concentration values imply less variation.
+
+```{python}
+#| label: hospital-observation
+
+hospital_delay_pmf = jnp.asarray(metadata["hospital"]["infection_to_event_pmf"])
+hospital_delay_rv = DeterministicPMF("inf_to_hosp_admit", hospital_delay_pmf)
+hospital_concentration_rv = DistributionalVariable(
+    "hosp_admit_neg_bin_concentration", dist.LogNormal(4.0 + jnp.log(7.0), 1.5)
+)
+hospital_noise = NegativeBinomialNoise(hospital_concentration_rv)
+
+hospital_observation = PopulationCounts(
     name="hospital",
-    ascertainment_rate_rv=ihr_rv,
-    delay_distribution_rv=hosp_delay_rv,
-    noise=NegativeBinomialNoise(hosp_concentration_rv),
+    ascertainment_rate_rv=he_ascertainment.for_signal("hospital"),
+    delay_distribution_rv=hospital_delay_rv,
+    noise=hospital_noise,
+    aggregation="weekly",
+    reporting_schedule="regular",
+    start_dow=MMWR_WEEK,
 )
-
-print("Hospital observation:")
-print(f"  Infection resolution: {hosp_obs.infection_resolution()}")
-print(f"  Delay PMF length: {len(inf_to_hosp_pmf)} days")
 ```
 
-### Wastewater Concentrations
+### ED visits
 
-#### Wastewater Observation Process
+ED visits are reported daily and show a strong day-of-week pattern.
+We model this pattern with seven multipliers applied to expected daily counts.
+The Dirichlet prior produces seven proportions that sum to one; multiplying by seven gives multipliers with an average of one.
+This lets the model estimate differences among weekdays while keeping their average effect fixed.
 
-The `MeasurementObservation` base class handles continuous observation processes.
-Domain-specific implementations subclass it and implement `_predicted_obs()` to transform infections into predicted values.
-See `observation_processes_measurements.md` for a detailed tutorial.
-
-```{python}
-#| label: wastewater-class
-
-class Wastewater(MeasurementObservation):
-    """
-    Wastewater viral concentration observation process.
-
-    Transforms infections per member of each subpopulation into
-    predicted log-concentrations via shedding kinetics convolution and
-    genome/volume scaling.
-    """
-
-    def __init__(
-        self,
-        name: str,
-        shedding_kinetics_rv: RandomVariable,
-        log10_genome_per_infection_rv: RandomVariable,
-        ml_per_person_per_day: float,
-        noise: MeasurementNoise,
-    ) -> None:
-        super().__init__(name=name, temporal_pmf_rv=shedding_kinetics_rv, noise=noise)
-        self.log10_genome_per_infection_rv = log10_genome_per_infection_rv
-        self.ml_per_person_per_day = ml_per_person_per_day
-
-    def validate(self) -> None:
-        shedding_pmf = self.temporal_pmf_rv()
-        self._validate_pmf(shedding_pmf, "shedding_kinetics_rv")
-        self.noise.validate()
-
-    def lookback_days(self) -> int:
-        return len(self.temporal_pmf_rv()) - 1
-
-    def _predicted_obs(self, infections: ArrayLike) -> ArrayLike:
-        shedding_pmf = self.temporal_pmf_rv()
-        log10_genome = self.log10_genome_per_infection_rv()
-
-        def convolve_site(site_infections):
-            convolved, _ = self._convolve_delay_with_alignment(
-                site_infections, shedding_pmf
-            )
-            return convolved
-
-        shedding_signal = jax.vmap(convolve_site, in_axes=1, out_axes=1)(infections)
-        genome_copies = 10**log10_genome
-        concentration = shedding_signal * genome_copies / self.ml_per_person_per_day
-        return jnp.log(concentration)
-```
-
-#### Wastewater Data
-
-For the wastewater data, we use a simulated dataset for California with realistic noise patterns that covers the same time period.
+Recent ED counts are also incomplete because some visits have not yet been reported.
+The reporting-delay distribution specifies the time from a visit to its appearance in the data.
+It is separate from the infection-to-visit delay distribution.
+The `right_truncation_rv` argument uses this reporting delay to adjust expected counts for the proportion reported by the reporting reference date.
+See [Right-truncation adjustment for count data](right_truncation.md) for the calculation and required reporting dates.
 
 ```{python}
-#| label: load-wastewater-data
+#| label: ed-observation-inputs
 
-# Load wastewater data for California
-ca_ww_data = datasets.load_wastewater_data_for_state("CA", "fake_nwss.csv")
-
-ww_conc = ca_ww_data["observed_conc"]  # log concentrations
-ww_site_ids = ca_ww_data["site_ids"]
-ww_time_indices = ca_ww_data["time_indices"]
-ww_n_sites = ca_ww_data["n_sites"]
-ww_n_obs = ca_ww_data["n_obs"]
-ww_wwtp_names = ca_ww_data["wwtp_names"]
-
-print("State: California")
-print(f"Number of sites: {ww_n_sites}")
-print(f"Number of observations: {ww_n_obs}")
-print(f"Date range: {ca_ww_data['dates'][0]} to {ca_ww_data['dates'][-1]}")
-print(f"Time index range: {int(ww_time_indices.min())} to {int(ww_time_indices.max())}")
-print("\nSites:")
-for i, name in enumerate(ww_wwtp_names[:5]):
-    print(f"  {i}: {name}")
-if ww_n_sites > 5:
-    print(f"  ... and {ww_n_sites - 5} more")
-```
-
-Wastewater observations are site-level: each measurement is associated with a specific measurement site.
-The `Wastewater` observation process uses `LogNormalNoise`, which takes hierarchical priors for the site-level mode and standard deviation parameters.
-This enables partial pooling across measurement sites.
-
-Here we specify `HierarchicalNormalPrior` for the site-level mode and `GammaGroupSdPrior` for the standard deviation.
-
-```{python}
-#| label: wastewater-obs-process
-
-# Viral shedding kinetics PMF (days post-infection)
-shedding_pmf = jnp.array(
-    [
-        0.0,
-        0.02,
-        0.08,
-        0.15,
-        0.20,
-        0.18,
-        0.14,
-        0.10,
-        0.06,
-        0.04,
-        0.02,
-        0.01,
-    ]
+ed_delay_pmf = jnp.asarray(metadata["ed"]["infection_to_event_pmf"])
+ed_delay_rv = DeterministicPMF("inf_to_ed", ed_delay_pmf)
+ed_concentration_rv = DistributionalVariable(
+    "ed_visit_neg_bin_concentration", dist.LogNormal(4.0, 1.0)
 )
-shedding_pmf = shedding_pmf / shedding_pmf.sum()  # normalize
-shedding_rv = DeterministicPMF("shedding_kinetics", shedding_pmf)
+ed_noise = NegativeBinomialNoise(ed_concentration_rv)
 
-# Log10 genomes shed per infection
-log10_genome_rv = DeterministicVariable("log10_genome_per_inf", 4.1)
+ed_reporting_delay_pmf = jnp.asarray(metadata["ed"]["reporting_delay_pmf"])
+ed_reporting_delay_rv = DeterministicPMF("right_truncation_pmf", ed_reporting_delay_pmf)
+ed_day_of_week_proportions_rv = DistributionalVariable(
+    "ed_visit_wday_effect_raw", dist.Dirichlet(jnp.full(7, 5.0))
+)
+ed_day_of_week_rv = TransformedVariable(
+    "ed_visit_wday_effect",
+    ed_day_of_week_proportions_rv,
+    transforms=transformation.AffineTransform(loc=0, scale=7),
+)
+```
 
-# Wastewater volume per person per day (mL)
+We combine these adjustments with the ED ascertainment rate and negative binomial noise, retaining daily observations.
+
+```{python}
+#| label: ed-observation
+
+ed_observation = PopulationCounts(
+    name="ed",
+    ascertainment_rate_rv=he_ascertainment.for_signal("ed"),
+    delay_distribution_rv=ed_delay_rv,
+    noise=ed_noise,
+    aggregation="daily",
+    reporting_schedule="regular",
+    right_truncation_rv=ed_reporting_delay_rv,
+    day_of_week_rv=ed_day_of_week_rv,
+)
+```
+
+### Wastewater measurements
+
+Wastewater observations are real-valued measurements of viral concentration, modeled on the natural-log scale.
+For each catchment, the `Wastewater` class first convolves daily infections per resident with the shedding PMF.
+This weights past infections by the fraction of viral shedding occurring at each delay after infection.
+The resulting `shedding_signal` is converted to concentration using genome copies per infection and wastewater volume per person per day:
+
+```python
+genome_copies = 10**4.1
+concentration = shedding_signal * genome_copies / 1000.0
+predicted_log_concentration = np.log(concentration)
+```
+
+Both infections and wastewater volume are expressed per person, so this calculation does not require another multiplication by catchment population size.
+The scaling values are fixed modeling assumptions in this example.
+
+We import the custom `Wastewater` class from the accompanying model file.
+Its definition is covered in [Observation processes for continuous measurements](observation_processes_measurements.md).
+
+```{python}
+#| label: wastewater-observation-inputs
+
+from examples.hospital_ed_wastewater import Wastewater
+
+shedding_pmf = jnp.asarray(metadata["wastewater"]["shedding_pmf"])
 ml_per_person_per_day = 1000.0
+shedding_kinetics_rv = DeterministicPMF("shedding_kinetics", shedding_pmf)
+log10_genome_per_infection_rv = DeterministicVariable("log10_genome_per_inf", 4.1)
+```
 
-# Hierarchical priors for site-level effects
-site_mode_prior = HierarchicalNormalPrior(
-    "ww_site_mode", sd_rv=DeterministicVariable("site_mode_sd", 0.5)
+`HierarchicalNormalNoise` allows each sensor to have an additive offset and its own measurement standard deviation on the natural-log scale.
+The offsets have a shared zero-centered Normal prior, and the standard deviations have a shared Gamma prior with a positive lower bound.
+Observation dates, catchment labels, and sensor labels supplied during data preparation associate each measurement with its predicted concentration and noise parameters.
+
+```{python}
+#| label: wastewater-observation
+
+wastewater_mode_prior = HierarchicalNormalPrior(
+    "ww_site_mode", DeterministicVariable("site_mode_sd", 0.5)
 )
-site_sd_prior = GammaGroupSdPrior(
+wastewater_sd_prior = GammaGroupSdPrior(
     "ww_site_sd",
     sd_mean_rv=DeterministicVariable("site_sd_mean", 0.3),
     sd_concentration_rv=DeterministicVariable("site_sd_conc", 4.0),
 )
-
-# Create wastewater observation process
-ww_obs = Wastewater(
+wastewater_noise = HierarchicalNormalNoise(wastewater_mode_prior, wastewater_sd_prior)
+wastewater_observation = Wastewater(
     name="wastewater",
-    shedding_kinetics_rv=shedding_rv,
-    log10_genome_per_infection_rv=log10_genome_rv,
+    shedding_kinetics_rv=shedding_kinetics_rv,
+    log10_genome_per_infection_rv=log10_genome_per_infection_rv,
     ml_per_person_per_day=ml_per_person_per_day,
-    noise=HierarchicalNormalNoise(site_mode_prior, site_sd_prior),
+    noise=wastewater_noise,
 )
-
-print("Wastewater observation:")
-print(f"  Infection resolution: {ww_obs.infection_resolution()}")
-print(f"  Shedding PMF length: {len(shedding_pmf)} days")
 ```
 
-## Model Building
+## Model instantiation using `PyrenewBuilder.build()`
 
-We instantiate a `PyrenewBuilder` object which handles the composition of the latent infection process and the observation process.
+We combine the configured components using `PyrenewBuilder`.
+The calls to `configure_latent()`, `add_ascertainment()`, and `add_observation()` can occur in any order before `build()`.
 
 ```{python}
-#| label: model-builder-init
+#| label: assemble-model
 
-# Build the multi-signal model
 builder = PyrenewBuilder()
-```
-
-The `PyrenewBuilder` object has 3 key methods:
-
-- `configure_latent`
-- `add_observation`
-- `build`
-
-Methods `configure_latent` and `add_observation` can be called in any order.
-Method `build` is called once all processes have been specified in the model.
-
-### Configuring the Latent Process
-
-We use `configure_latent` to specify the **model structure**: generation interval, initial infections, and temporal dynamics.
-
-```{python}
-#| label: configure-latent
-
-print("Latent process configuration:")
-print(f"  Generation interval length: {len(gen_int_rv())} days")
-
 builder.configure_latent(
-    SubpopulationInfections,
-    gen_int_rv=gen_int_rv,
-    I0_rv=I0_rv,
-    log_rt_time_0_rv=log_rt_time_0_rv,
+    latent_class=SubpopulationInfections,
+    name="infections",
+    gen_int_rv=generation_interval_rv,
+    I0_rv=initial_infections_rv,
+    log_rt_time_0_rv=initial_log_rt_rv,
     baseline_rt_process=baseline_rt_process,
-    subpop_rt_deviation_process=subpop_rt_deviation_process,
+    subpop_rt_deviation_process=subpopulation_rt_process,
+    infection_feedback_pmf_rv=infection_feedback_pmf_rv,
+    infection_feedback_strength_rv=infection_feedback_strength_rv,
 )
-```
+builder.add_ascertainment(he_ascertainment)
+builder.add_observation(hospital_observation)
+builder.add_observation(ed_observation)
+builder.add_observation(wastewater_observation)
 
-### Specifying the Observation Processes, Data
-
-Each observation process's `name` attribute becomes the keyword used to pass that observation's data to `model.run()` (e.g., `hospital={...}`, `wastewater={...}`).
-
-```{python}
-#| label: add-observations-build
-
-builder.add_observation(hosp_obs)  # Uses hosp_obs.name = "hospital"
-builder.add_observation(ww_obs)  # Uses ww_obs.name = "wastewater"
 model = builder.build()
-
-n_init = model.latent.n_initialization_points
-print("Model built successfully")
-print(f"  n_initialization_points: {n_init}")
-print(f"  Latent process: {type(model.latent).__name__}")
-print(f"  Observation processes: {list(model.observations.keys())}")
 ```
 
-### Model  Identifiability.
+Calling `build()` computes the infection history required by the generation interval and observation delays, constructs the latent process, and returns a `MultiSignalModel`.
+Model construction checks the assembled configuration; individual builder calls also check inputs such as duplicate component names.
+The returned model is ready for data preparation and fitting.
 
-The renewal equation is linear in the initial infections `I0_rv`, so scaling `I0_rv` by a factor $c$ scales the entire infection trajectory by $c$.
-In practice, `I0_rv` is weakly identified because each observation process links infections to data through a signal-specific ascertainment rate $\alpha_s$ --- the probability that an infection is observed as an event in signal $s$.
-Doubling `I0_rv` while halving all ascertainment rates produces identical expected observations.
-Without external information to anchor either the ascertainment rates or the absolute infection level, the data cannot distinguish "more infections, lower ascertainment" from "fewer infections, higher ascertainment."
-The priors on `I0_rv` and on the ascertainment rates resolve this ambiguity.
+We can inspect its components and the number of initialization days:
 
-## Fitting the Model to Data:  `model.run()`
+```{python}
+#| label: inspect-model
 
-When you call `model.run()`, you supply three types of information:
+print(f"Latent process: {type(model.latent).__name__}")
+print(f"Ascertainment components: {list(model.ascertainment_models)}")
+print(f"Observation processes: {list(model.observations)}")
+print(f"Initialization days: {model.latent.n_initialization_points}")
+```
 
-- **Model and population information** --- the fitting period, total population size, and subpopulation fractions
-- **Observation data** --- one data dictionary per registered observation process
-- **MCMC controls** --- basic settings for posterior sampling
+### Fitting and using the model
 
-For this model, a complete call has the following structure:
+The [observation-data tutorial](observation_data_dates.md) fits this model to hospital, ED, and wastewater data.
+It uses `prepare_model_data()` to combine observations, dates, and population information into a `ModelData` object named `data`.
+The observation dictionary uses the names assigned above: `"hospital"`, `"ed"`, and `"wastewater"`.
+
+Once `data` is prepared, `model.run()` fits the model using MCMC, and `model.to_datatree(data)` returns fitted samples with dates and labels:
 
 ```python
 model.run(
     num_warmup=500,
     num_samples=500,
-    rng_key=random.PRNGKey(42),
-    mcmc_args={"num_chains": 4, "progress_bar": False},
-    n_days_post_init=n_days,
-    population_size=population_size,
-    subpop_fractions=subpop_fractions,
-    **obs_data,
+    rng_key=random.key(42),
+    **data.model_kwargs,
 )
-samples = model.mcmc.get_samples()
+fit = model.to_datatree(data)
 ```
 
-The `**obs_data` dictionary supplies the observation start date and one data dictionary per observation process.
-The keys of the observation dictionaries are the names registered on the builder: `hospital` and `wastewater`.
-
-### Model Time vs. Observation Time
-
-The first day of the observation window is **day 0**, not day 1; its date is `obs_start_date`.
-For daily data, this is the date of the first observation, including an observed count of zero.
-PyRenew constructs `n_init` earlier days of infections to supply the renewal equation and observation delay distributions.
-Infection arrays include this history; daily $\mathcal{R}(t)$ records start at day 0.
-
-  | Day relative to `obs_start_date` | Infection array index | Daily Rt array index |
-  | -------------------------------- | --------------------- | -------------------- |
-  | `-n_init`                        | `0`                   | —                    |
-  | `-1`                             | `n_init - 1`          | —                    |
-  | `0`                              | `n_init`              | `0`                  |
-  | `t >= 0`                         | `n_init + t`          | `t`                  |
-
-All signals share these calendar dates, even when their observations start on different days.
-Each signal's first available observation keeps its position relative to the common day 0.
-For daily data, represent unobserved days with `NaN`; express sparse observation times relative to the common day 0.
-Weekly counts sum daily predictions over each signal's reporting weeks; their array positions count weeks, while `period_end_times` uses daily infection-array indices.
-For weekly data, distinguish the start of the observation window from the date labeling a weekly total, which may be the week-ending date.
-Weekly Rt changes parameter cadence but leaves the infection time axis daily.
-
-The model provides helper methods to convert observation data onto this model time axis:
-
-- `model.pad_observations(obs)` prepends `n_init` NaN values to dense daily observation vectors already aligned to the common day 0.
-  Use this helper only for daily observations.
-- `model.shift_times(times)` adds `n_init` to sparse observation time indices.
-
-The hospital admissions signal is dense: it has one value per observation day, so we pad it.
-The wastewater signal is sparse: each row has an observation day, so we shift its time index.
-
-### Population Structure
-
-First we declare the population structure.
-We have 6 subpopulations, where 5 have wastewater monitoring and 1 does not.
-The subpopulations with wastewater monitoring need not be contiguous indices; they can be any subset of {0, 1, ..., n_subpops-1}.
-
-```{python}
-#| label: population-structure
-
-# All 6 subpopulations with their population fractions
-subpop_fractions = jnp.array([0.10, 0.14, 0.21, 0.22, 0.07, 0.26])
-
-n_subpops = len(subpop_fractions)
-
-# Which subpopulations have wastewater monitoring?
-# These indices will be used in subpop_indices for wastewater observations.
-# They can be any subset of {0, 1, ..., n_subpops-1}, not necessarily contiguous.
-ww_monitored_subpops = jnp.array(
-    [0, 1, 2, 3, 4]
-)  # subpop 5 has no wastewater monitoring
-
-print(f"Total subpopulations: {n_subpops}")
-print(f"Subpopulations with wastewater monitoring: {list(ww_monitored_subpops)}")
-print(
-    f"Wastewater coverage: {float(jnp.sum(subpop_fractions[ww_monitored_subpops])):.0%}"
-)
-print(f"Total population: {float(jnp.sum(subpop_fractions)):.0%}")
-```
-
-The `subpop_fractions` array defines all subpopulations in the latent infection process, and its entries must sum to 1.0.
-Which subpopulations each observation process sees is determined by the observation data.
-
-Measurement data typically exhibits sensor-level variability: different instruments, labs, or sampling locations may have systematic biases and different precision levels.
-The wastewater observations record both the wastewater treatment plant from which the sample was collected and the laboratory at which the sample was processed.
-For wastewater, a "sensor" is a WWTP/lab pair - the combination of treatment plant and laboratory associated with sensor-specific bias and measurement variability.
-Because the wastewater component's `HierarchicalNormalNoise` samples one mode and one standard deviation parameter.
-Therefore, the wastewater signal's data dictionary includes:
-
-- `subpop_indices` links each observation to the appropriate subpopulation
-- `sensor_indices` selects the sensor-specific noise parameters.
-- `n_sensors` the total number of sensors, used to size the sensor-level noise parameters.
-
-### Preparing Observation Data
-
-The observation data dictionary is structured to match the keyword arguments of `model.run()`: `obs_start_date` at the top level, plus one sub-dictionary per observation process.
-The entries in the sub-dictionaries are forwarded as arguments to each observation process's `sample` method.
-
-::: {.callout-warning}
-## Nest observation-specific arguments under the signal name
-
-Arguments such as `subpop_indices` must be placed inside the dictionary for the corresponding registered observation process.
-Passing them at the top level does not associate them with that signal and raises a validation error before MCMC begins.
+After examining the fit and sampler diagnostics, `model.predict()` uses the posterior draws to generate predictions through a specified date.
+For the example data, we forecast through April 11:
 
 ```python
-# Correct: observation-specific metadata is nested under the signal name.
-model.run(
-    ...,
-    regional_counts={
-        "obs": counts,
-        "subpop_indices": subpop_indices,
-    },
-)
-
-# Incorrect: this top-level argument is not associated with regional_counts.
-model.run(
-    ...,
-    regional_counts={"obs": counts},
-    subpop_indices=subpop_indices,
-)
-```
-:::
-
-The two observation streams are aligned differently because they are represented differently.
-Hospital admissions are a dense daily series: every day in the fitting window has a position in the vector, so `model.pad_observations()` prepends `n_init` missing values for the initialization period.
-Wastewater measurements are sparse rows: only sampled days appear in the table, so the observations themselves are not padded.
-Instead, `model.shift_times()` adds `n_init` to each wastewater time index so those rows point to the correct days on the model's shared time axis.
-
-```{python}
-#| label: prepare-observation-data
-
-n_days_90 = 90
-
-# Hospital: dense, NaN-padded to length n_total
-hosp_obs = model.pad_observations(hosp_admits[:n_days_90])
-
-# Wastewater: sparse, times shifted to shared axis
-ww_mask = ca_ww_data["time_indices"] < n_days_90
-ww_times = model.shift_times(ca_ww_data["time_indices"][ww_mask])
-ww_conc = ca_ww_data["observed_conc"][ww_mask]
-ww_sites = ca_ww_data["site_ids"][ww_mask]
-
-# Map wastewater sensors to subpopulation indices.
-# In practice, this mapping comes from your data
-# (which WWTP serves which catchment). For this demo, we cycle
-# sensors through the monitored subpopulations.
-n_ww_sites = ca_ww_data["n_sites"]
-n_monitored = len(ww_monitored_subpops)
-sensor_to_subpop = {
-    i: int(ww_monitored_subpops[i % n_monitored]) for i in range(n_ww_sites)
-}
-ww_subpop_indices = jnp.array([sensor_to_subpop[int(s)] for s in ww_sites])
-
-obs_data_90 = {
-    "obs_start_date": obs_start_date,
-    "hospital": {
-        "obs": hosp_obs,
-    },
-    "wastewater": {
-        "obs": ww_conc,
-        "times": ww_times,
-        "subpop_indices": ww_subpop_indices,
-        "sensor_indices": ww_sites,
-        "n_sensors": n_ww_sites,
-    },
-}
-```
-
-The observation dictionary has the following structure:
-
-```text
-{
-    "obs_start_date": ...,
-    "hospital": {
-        "obs": ...
-    },
-    "wastewater": {
-        "obs": ...
-        "times": ...
-        "subpop_indices": ...
-        "sensor_indices": ...
-        "n_sensors": ...
-    },
-}
-```
-
-At call time, we unpack this dictionary with `**`, forwarding each entry as a keyword argument to `model.run()`.
-Note that we could also have manually passed each dictionary entry to `model.run()`.
-We chose to create (and then unpack) an `obs_data` dictionary to keep our data organized in one place.
-
-### MCMC Controls
-
-`model.run()` uses NumPyro's No-U-Turn Sampler (NUTS) through `numpyro.infer.MCMC`.
-For this introductory example, the main controls are:
-
-- `num_warmup`, the number of warmup iterations
-- `num_samples`, the number of posterior samples to keep
-- `rng_key`, the random seed for sampling
-- `mcmc_args`, optional NumPyro MCMC settings
-
-For this fit, we use 4 chains and turn off the progress bar:
-
-```python
-mcmc_args = {"num_chains": 4, "progress_bar": False}
-```
-
-See the [NumPyro MCMC reference](https://num.pyro.ai/en/stable/mcmc.html) for more advanced MCMC options.
-
-## Running the Model
-
-We now unpack the observation dictionary prepared above into `model.run()`.
-The fit uses 90 days of data.
-
-### Fit: 90 Days
-
-```{python}
-#| label: fit-90-days
-
-# Clear JAX caches to avoid interference from earlier cells
-jax.clear_caches()
-
-print(f"Fitting model with {n_days_90} days of data...")
-print("  This may take a few minutes...")
-
-start_time = time.time()
-model.run(
-    num_warmup=500,
-    num_samples=500,
-    rng_key=random.PRNGKey(42),
-    mcmc_args={"num_chains": 4, "progress_bar": False},
-    n_days_post_init=n_days_90,
-    population_size=population_size,
-    subpop_fractions=subpop_fractions,
-    **obs_data_90,
-)
-# JAX uses asynchronous dispatch, so we must block until sampling completes
-# to get accurate timing
-samples_90 = model.mcmc.get_samples()
-jax.block_until_ready(samples_90)
-elapsed_90 = time.time() - start_time
-print(f"Elapsed time: {elapsed_90:.1f} seconds")
-```
-
-We use [ArviZ](https://python.arviz.org/en/stable/) to assess MCMC convergence and mixing via the $\hat{R}$ statistic and effective sample size (ESS).
-We summarize the period beginning with renewal.
-Infection and observation records include initialization, so we trim their first `n_init` time steps.
-
-```{python}
-#| label: helper-trim-time
-
-def trim_time(ds):
-    """Trim first n_init entries from time dimension and reindex."""
-    if "time" in ds.dims:
-        ds = ds.isel(time=slice(n_init, None))
-        ds = ds.assign_coords(time=range(ds.sizes["time"]))
-    return ds
-```
-
-We label the full infection and observation axis `time`, and the renewal-only $\mathcal{R}(t)$ axis `rt_time`, using the dims argument to [az.from_numpyro](https://python.arviz.org/projects/base/en/latest/api/generated/arviz_base.from_numpyro.html).
-Then we trim the first `n_init` entries from `time` and number the remaining days from 0, matching `rt_time`.
-Finally we call the [az.summary](https://python.arviz.org/projects/stats/en/latest/api/generated/arviz_stats.summary.html) report.
-
-```{python}
-#| label: arviz-diagnostics-90
-
-idata_90 = az.from_numpyro(
-    model.mcmc,
-    dims={
-        "latent_infections": ["time"],
-        "SubpopulationInfections::infections_aggregate": ["time"],
-        "SubpopulationInfections::log_rt_baseline": ["rt_time", "dummy"],
-        "SubpopulationInfections::rt_baseline": ["rt_time", "dummy"],
-        "SubpopulationInfections::rt_subpop": ["rt_time", "subpop"],
-        "SubpopulationInfections::rt_subpop_adjusted": ["rt_time", "subpop"],
-        "SubpopulationInfections::subpop_deviations": ["rt_time", "subpop"],
-        "latent_infections_by_subpop": ["time", "subpop"],
-        "hospital_predicted": ["time"],
-        "wastewater_predicted": ["time", "subpop"],
-    },
-)
-
-idata_90_trimmed = idata_90.map_over_datasets(trim_time)
-az.summary(idata_90_trimmed, var_names=["latent_infections", "hospital_predicted"])
-```
-
-We extract the posterior quantiles and print summary statistics.
-
-```{python}
-#| label: extract-quantiles-90
-
-latent_inf = idata_90_trimmed.posterior["latent_infections"]
-
-quantiles_90 = {
-    "q05": latent_inf.quantile(0.05, dim=["chain", "draw"]).values,
-    "q50": latent_inf.quantile(0.50, dim=["chain", "draw"]).values,
-    "q95": latent_inf.quantile(0.95, dim=["chain", "draw"]).values,
-}
-
-ci_width_90 = quantiles_90["q95"] - quantiles_90["q05"]
-print(f"Posterior summary for {n_days_90} days:")
-print(f"  Mean 90% CI width: {ci_width_90.mean():,.0f} infections")
-print(f"  Median infections (day 45): {quantiles_90['q50'][45]:,.0f}")
-```
-
-Finally, we visualize the posterior latent infections alongside observed hospitalizations.
-Note that **hospital admissions lag behind infections** by the infection-to-hospitalization delay (mode \~10 days in our delay PMF).
-When comparing the two panels, peaks in the infection curve should precede corresponding peaks in hospitalizations by roughly 10-14 days.
-
-```{python}
-#| label: fig-posterior-90
-#| fig-cap: Posterior latent infections and observed hospitalizations (90 days).
-
-# Visualize posterior latent infections and observed hospitalizations (90 days)
-# Create separate dataframes for faceted plot
-infections_df_90 = pd.DataFrame(
-    {
-        "day": np.arange(n_days_90),
-        "median": quantiles_90["q50"],
-        "q05": quantiles_90["q05"],
-        "q95": quantiles_90["q95"],
-        "signal": "Latent Infections",
-    }
-)
-
-# Add 14-day moving average to smooth noisy daily admissions
-hosp_raw_90 = np.array(hosp_admits[:n_days_90], dtype=float)
-hosp_ma_90 = pd.Series(hosp_raw_90).rolling(window=14, center=True).mean().values
-
-hosp_df_90 = pd.DataFrame(
-    {
-        "day": np.arange(n_days_90),
-        "median": hosp_ma_90,
-        "raw": hosp_raw_90,
-        "q05": np.nan,
-        "q95": np.nan,
-        "signal": "Hospital Admissions (14-day MA)",
-    }
-)
-
-plot_df_90 = pd.concat([infections_df_90, hosp_df_90], ignore_index=True)
-plot_df_90["signal"] = pd.Categorical(
-    plot_df_90["signal"],
-    categories=["Hospital Admissions (14-day MA)", "Latent Infections"],
-    ordered=True,
-)
-
-(
-    p9.ggplot(plot_df_90, p9.aes(x="day"))
-    + p9.geom_ribbon(
-        p9.aes(ymin="q05", ymax="q95"),
-        fill="steelblue",
-        alpha=0.3,
-    )
-    + p9.geom_point(
-        p9.aes(y="raw"),
-        color="gray",
-        alpha=0.3,
-        size=1,
-    )
-    + p9.geom_line(
-        p9.aes(y="median"),
-        color="darkblue",
-        size=1,
-    )
-    + p9.facet_wrap("~signal", ncol=1, scales="free_y")
-    + p9.scale_y_log10()
-    + p9.labs(
-        x="Day",
-        y="Count",
-        title="Posterior Latent Infections vs Observed Hospitalizations (90 days)",
-    )
-    + theme_tutorial
+results = model.predict(
+    data,
+    rng_key=random.key(43),
+    end_date="2026-04-11",
 )
 ```
 
-### Month-by-month uncertainty
+The observation-data tutorial covers data preparation, assessment of the fit, and use of these dated outputs.
 
-The posterior ribbon above shows the infection trajectory and its 90% credible interval, but the ribbon width itself is hard to compare across days.
-To focus directly on uncertainty, we compute the daily 90% interval width and summarize it over each 30-day period.
+### Related Tutorials
 
-```{python}
-#| label: monthly-CI
+This tutorial takes a top-down approach to specifying a multi-signal renewal model.
+The following tutorials cover observation processes and ascertainment model options in greater depth:
 
-ci_width_90 = quantiles_90["q95"] - quantiles_90["q05"]
-
-ci_width_df = pd.DataFrame(
-    {
-        "day": np.arange(n_days_90),
-        "ci_width": ci_width_90,
-        "period": pd.cut(
-            np.arange(n_days_90),
-            bins=[-1, 29, 59, 89],
-            labels=["Days 0-29", "Days 30-59", "Days 60-89"],
-        ),
-    }
-)
-
-period_summary_df = (
-    ci_width_df.groupby("period", observed=True)
-    .agg(
-        start=("day", "min"),
-        end=("day", "max"),
-        mean_ci_width=("ci_width", "mean"),
-    )
-    .reset_index()
-)
-
-print("\nMean 90% interval width by time period:")
-for row in period_summary_df.itertuples(index=False):
-    print(f"  {row.period}: {row.mean_ci_width:,.0f}")
-
-(
-    p9.ggplot(ci_width_df, p9.aes(x="day", y="ci_width"))
-    + p9.geom_line(color="gray", alpha=0.6, size=0.7)
-    + p9.geom_segment(
-        data=period_summary_df,
-        mapping=p9.aes(
-            x="start",
-            xend="end",
-            y="mean_ci_width",
-            yend="mean_ci_width",
-            color="period",
-        ),
-        size=1.6,
-    )
-    + p9.scale_y_log10()
-    + p9.labs(
-        x="Day",
-        y="90% interval width",
-        color="Period",
-        title="Posterior uncertainty in latent infections over the 90-day fit",
-    )
-    + theme_tutorial
-)
-```
-
-This pattern has a direct implication for forecasting: **renewal models are most uncertain at the edge of the observation window**.
-The daily line shows local changes in posterior uncertainty, while the monthly means make the broader edge effect easier to see.
-Future observations constrain past latent infections through the renewal equation and observation delays, but the most recent days have less future signal available to anchor them.
-That edge uncertainty is the same uncertainty that carries forward when the model is used for forecasting.
-
-## Summary
-
-In this tutorial, we built a renewal model that combines hospital admissions and wastewater concentrations through a shared latent infection process.
-The latent process describes infections through time and across subpopulations; each observation process describes how one data stream is generated from those infections.
-
-The main workflow was:
-
-1. Configure the latent infection process with `configure_latent`.
-2. Add named observation processes with `add_observation`.
-3. Build the model with `build`.
-4. Prepare observation dictionaries whose keys match the observation process names.
-5. Fit the model with `model.run`.
-
-A few details are especially important when adapting this pattern:
-
-- Observation process names become the data argument names passed to `model.run`, such as `hospital={...}` and `wastewater={...}`.
-- Dense daily observations are padded with `model.pad_observations`.
-- Sparse observations use shifted time indices from `model.shift_times`.
-- `subpop_fractions` defines the latent subpopulations; `subpop_indices` tells an observation process which subpopulation each measurement observes.
-- The model time axis starts before the first observed day because PyRenew adds an initialization period for the renewal process.
-
-The 90-day fit shows why the end of the observation window matters.
-Future observations help constrain past latent infections, so posterior uncertainty is usually largest near the most recent observed days.
-That same edge uncertainty is what carries forward when the model is used for forecasting.
-
-### Next Steps
-
-- Explore different temporal processes for $\mathcal{R}(t)$ in the [Latent Infections](latent_infections.md) and [Latent Subpopulation Infections](latent_subpopulation_infections.md) tutorials
-- Learn about count-based observation models in [Observation Processes: Counts](observation_processes_counts.md)
-- Learn about continuous measurement models in [Observation Processes: Measurements](observation_processes_measurements.md)
-- Learn about ascertainment models in [Ascertainment Models for Related Observation Processes](ascertainment.md)
+- **[Latent Infections](latent_infections.md)** and **[Latent Subpopulation Infections](latent_subpopulation_infections.md)**: Understanding temporal process choices for $\mathcal{R}(t)$
+- **[Observation Processes: Counts](observation_processes_counts.md)**: Modeling count data (admissions, ED visits, deaths)
+- **[Observation Processes: Measurements](observation_processes_measurements.md)**: Modeling continuous data (wastewater)
+- **[Ascertainment Models for Related Observation Processes](ascertainment.md)**: Modeling related ascertainment rates (count data)

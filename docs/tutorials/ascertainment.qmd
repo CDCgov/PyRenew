@@ -43,7 +43,7 @@ $$
 
 Thus, $b_s$ is the ascertainment rate when the temporal deviation is zero while $z_s(t)$ determines how the rate changes during the observation period.
 
-We use `AscertainmentModel` classes to assign ascertainment rates to each signal in a PyRenew model.
+We use `AscertainmentModel` classes to assign ascertainment rates to related signals in a PyRenew model.
 These components reflect fundamental modeling assumptions about how information is shared across signals and over time:
 
 When a signal's ascertainment rate has little to do with ascertainment rates for other signals, it can be modeled as statistically *independent* of other ascertainment rates.
